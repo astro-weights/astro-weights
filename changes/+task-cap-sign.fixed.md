@@ -1,0 +1,1 @@
+`astro-weights compare` on task records now reports cap-hit share (a task hit the cap when any assistant turn ended with `finish_reason` `length`; it was always 0) with its McNemar p, and prints the sign test p beside pass rate (it was only in `--json`).
