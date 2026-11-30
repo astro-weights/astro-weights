@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows [Kee
 
 <!-- towncrier release notes start -->
 
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- Eval items (`http` arms and `generate_records`/`generate_records_http`) may carry one pinned `image` (`{"path", "sha256"}`): the endpoint runner sends it as an OpenAI `image_url` data-URI part before the text part, and the HF runner takes a `processor=` argument for such items. Text-only items are unchanged.
+- GGUF export and splice now support `q_proj` and `k_proj` deltas for the `llama` and `granite` architectures: the q/k rows are reordered the way llama.cpp's converter does. `save_lora_gguf` takes `heads=(n_head, n_kv_head)` and `astro-weights export --gguf` takes `--heads N,KV`; `splice_gguf` reads the head counts from the base GGUF.
+- Multi-turn task records keep the server's `finish_reason` on each assistant turn, so a turn cut at the token cap shows as `length`. Older files still read.
+- New eval suites `chartnet_csv`, `chartnet_summary` and `varex` for image-text models (Granite Vision 5.0): `load_suite` takes `n` and `seed` for a seeded sample of ChartNet `core_permissive` shard 000 (cdla-permissive-2.0; no other ChartNet file can be loaded) and reads the four VAREX parts; items carry a pinned `image` cached under the suite cache. `suite_grader` scores `chartnet_csv` with `teds_csv` (`eval.teds`, stdlib; own CSV to table rule, not comparable with the TEDS numbers on the Granite Vision card) and `varex` with the varex-bench normalized exact match (`eval.varex`, stdlib). `chartnet_summary` has no grader yet. Nothing from either dataset is bundled. `run_suites` takes `limit` as the sample size for these suites, and `HFBackend` gains `processor`.
+- `forward_pass` loads image-text-to-text models such as Granite Vision, which `AutoModelForCausalLM` does not map, and runs them on text alone.
+- `gen` runs a `bfcl` arm over chosen `categories`, a `run_ids` file or one `shard` (`--run-ids`, `--shard i/n`), `join` merges the shard files after checking their headers, and `eval --strata prefix` adds a row per BFCL category and reports the tool calls a server returned as text (parse loss) when comparing task records.
+- `load_bfcl` takes `categories` and loads the BFCL `multi_turn_miss_func`, `multi_turn_miss_param` and `multi_turn_long_context` tasks as well as `multi_turn_base`, with held-out functions, empty-truth turns and the long-context environments scored as BFCL does.
+
+### Changed
+
+- `GATE.toml` must set `max_cap_hit`; a config without it is refused with an error naming the key (set `1.0` to keep the old no-refusal behaviour).
+
+### Fixed
+
+- `astro-weights eval` on task records now reports cap-hit share (a task hit the cap when any assistant turn ended with `finish_reason` `length`; it was always 0) with its McNemar p, and prints the sign test p beside pass rate (it was only in `--json`).
+
 ## [0.3.0] - 2026-11-26
 
 0.3 "Proof": a gate between an agent's edit and a claim about it. Splits with a sealed test scored once, at least 20 norm-matched random controls, a margin fixed before the test (2 points at most), a measured noise floor, pre-screens, regression suites (GSM8K, IFEval) and three verdicts: confirmed, not significant, regressed (or screened out before any eval). `[confirm] target = "tokens"`: an edit passes with fewer tokens and accuracy within the margin of the base model. Every verdict prints its minimum detectable effect, candidates tried and all arms. Exit test on Gemma 4 E4B: a scripted rank-8 LoRA edit was confirmed on the sealed test split (n 313, K 4, cap 8192, no answer in any arm hit the cap): accuracy +1.52 points (95% CI +0.05 to +2.99) and 48 fewer output tokens per item. All 21 random controls were rejected, and a planted bad edit was screened out. A system prompt alone did better on the same split (+3.04 points, 185 fewer tokens per item), so on this test the prompt beats the edit.
@@ -275,6 +295,7 @@ First release. Pre-alpha: the API will change.
 - `apply`/`remove` on transformers models (`hf` extra).
 - `astro-weights inspect` CLI.
 
+[0.4.0]: https://github.com/astro-weights/astro-weights/releases/tag/v0.4.0
 [0.3.0]: https://github.com/astro-weights/astro-weights/releases/tag/v0.3.0
 [0.2.2]: https://github.com/astro-weights/astro-weights/releases/tag/v0.2.2
 [0.2.1]: https://github.com/astro-weights/astro-weights/releases/tag/v0.2.1

@@ -1,1 +1,0 @@
-GGUF export and splice now support `q_proj` and `k_proj` deltas for the `llama` and `granite` architectures: the q/k rows are reordered the way llama.cpp's converter does. `save_lora_gguf` takes `heads=(n_head, n_kv_head)` and `astro-weights export --gguf` takes `--heads N,KV`; `splice_gguf` reads the head counts from the base GGUF.
