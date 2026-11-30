@@ -10,7 +10,7 @@ HTTP backend needs no extra.
 
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ class HttpBackend:
 
     base_url: str
     model: str
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     concurrency: int = 1
     extra_body: Mapping[str, Any] | None = None
     model_id: str | None = None
