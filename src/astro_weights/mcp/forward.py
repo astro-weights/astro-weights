@@ -353,6 +353,18 @@ def device_problem(device: str) -> str | None:
     return None
 
 
+def _auto_class(transformers: Any, config: Any) -> Any:
+    """The auto class that builds this config: causal LM, else image-text-to-text
+    (Granite Vision), else causal LM, whose error names the unsupported type."""
+    for auto in (
+        transformers.AutoModelForCausalLM,
+        transformers.AutoModelForImageTextToText,
+    ):
+        if type(config) in auto._model_mapping:
+            return auto
+    return transformers.AutoModelForCausalLM
+
+
 class ForwardBackend:
     """The HF model behind ``forward_pass``; one per server, jobs run one at a time."""
 
@@ -416,7 +428,7 @@ class ForwardBackend:
                     self.model_dir, local_files_only=True
                 )
                 with torch.device("meta"):
-                    shell = transformers.AutoModelForCausalLM.from_config(config)
+                    shell = _auto_class(transformers, config).from_config(config)
                 heads = int(config.get_text_config().num_attention_heads)
                 self._layers = (
                     layer_count(shell),
@@ -451,9 +463,16 @@ class ForwardBackend:
         tok = transformers.AutoTokenizer.from_pretrained(
             self.model_dir, local_files_only=True
         )
-        model = transformers.AutoModelForCausalLM.from_pretrained(
-            self.model_dir, local_files_only=True, dtype=dtype, device_map=device
-        ).eval()
+        config = transformers.AutoConfig.from_pretrained(
+            self.model_dir, local_files_only=True
+        )
+        model = (
+            _auto_class(transformers, config)
+            .from_pretrained(
+                self.model_dir, local_files_only=True, dtype=dtype, device_map=device
+            )
+            .eval()
+        )
         self._params = dict(model.named_parameters())
         self._tok, self._model = tok, model
 
