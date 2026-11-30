@@ -1303,6 +1303,9 @@ def _plan_bfcl(cfg: ArmConfig, resume: bool) -> _GenPlan:
     assert cfg.out is not None
     assert cfg.bfcl_root is not None
     out = cfg.out
+    if cfg.shard is not None:  # one file per shard, so shards never share a file
+        i, n = cfg.shard
+        out = out.with_name(f"{out.stem}.shard{i}of{n}{out.suffix}")
     key = _api_key(cfg)
     # `categories` goes to the loader only when not its default, as the loader before
     # w2-b1 has no such argument
@@ -1316,6 +1319,8 @@ def _plan_bfcl(cfg: ArmConfig, resume: bool) -> _GenPlan:
     def run() -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         header = _header_for(cfg, key, cfg.seed, cfg.trials)  # k = trials, as K = 4
+        if cfg.shard is not None:
+            header["shard"] = "{}/{}".format(*cfg.shard)
         with _watch(spy):
             got = run_bfcl(
                 tasks, cfg.base_url, cfg.model, cfg.arm, trials=cfg.trials,
@@ -1355,7 +1360,7 @@ def _gen(
             )
     except (*_ERRORS, ImportError) as e:
         return _fail(config, e)
-    shown = cfg.out_dir if cfg.kind == "suites" else cfg.out
+    shown = cfg.out_dir if cfg.kind == "suites" else plan.paths[0]
     code = 0
     try:
         done = plan.run()

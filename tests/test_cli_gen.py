@@ -608,29 +608,35 @@ def _done_ids(path: Path) -> list[str]:
     return sorted({json.loads(ln)["task_id"] for ln in path.read_text().splitlines()})
 
 
-def test_bfcl_shards_run_disjoint_files_and_flags_override(
+def test_bfcl_shards_write_one_file_each_and_flags_override(
     tmp_path: Path, bfcl_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (tmp_path / "ids.txt").write_text("toy_0\ntoy_1\ntoy_2\n")
+    ids = tmp_path / "ids.txt"
+    ids.write_text("toy_0\ntoy_1\ntoy_2\n")
     with serve(lambda _b: ok("done")) as (url, _state):
         cfg = _bfcl_cfg(tmp_path, url, run_ids="ids.txt", shard="0/2")
         code, out, _ = gen(cfg, "--json", capsys=capsys)
         assert code == 0
-        assert json.loads(out)["total"] == 2  # toy_0, toy_2
-        assert _done_ids(tmp_path / "b.jsonl") == ["toy_0", "toy_2"]
-        code, out, _ = gen(
-            cfg, "--shard", "1/2", "--json", capsys=capsys
-        )  # the same out file: refused without --resume
-        assert code == 2
-        _bfcl_cfg(tmp_path, url, out="c.jsonl", shard="0/2")
-        (tmp_path / "only.json").write_text('["toy_1"]')
-        code, out, _ = gen(
-            tmp_path / "ARM.toml", "--shard", "0/1", "--run-ids", str(tmp_path / "only.json"),
-            "--json", capsys=capsys,
-        )  # fmt: skip
+        s0 = tmp_path / "b.shard0of2.jsonl"
+        assert json.loads(out) == {
+            "arm": "base", "out": str(s0), "done": 2, "total": 2,
+        }  # fmt: skip
+        assert read_header(header_path(s0))["shard"] == "0/2"
+        code, out, _ = gen(cfg, "--shard", "1/2", "--json", capsys=capsys)
         assert code == 0
-        assert json.loads(out)["total"] == 1
-        assert _done_ids(tmp_path / "c.jsonl") == ["toy_1"]
+        s1 = tmp_path / "b.shard1of2.jsonl"
+        assert json.loads(out)["out"] == str(s1)
+        assert _done_ids(s0) == ["toy_0", "toy_2"]
+        assert _done_ids(s1) == ["toy_1"]
+        assert not (tmp_path / "b.jsonl").exists()
+        assert gen(cfg, capsys=capsys)[0] == 2  # shard 0 again, no --resume
+        only = tmp_path / "only.json"
+        only.write_text('["toy_1"]')
+        code, out, _ = gen(
+            cfg, "--shard", "0/1", "--run-ids", str(only), "--json", capsys=capsys
+        )
+        assert code == 0
+        assert _done_ids(tmp_path / "b.shard0of1.jsonl") == ["toy_1"]
 
 
 @pytest.mark.parametrize(
