@@ -2,7 +2,7 @@
 
 !!! note "New in 0.2"
 
-`astro-weights mcp RUN_DIR` is a stdio MCP server for one run directory. It serves seven tools. Any MCP client can drive it: the built-in editors of [`astro-weights run`](cli.md#run), Claude Code, Codex or your own.
+`astro-weights mcp RUN_DIR` is a stdio MCP server for one run directory. It serves seven tools, plus `confirm` when `run.json` has a `confirm` object. Any MCP client can drive it: the built-in editors of [`astro-weights run`](cli.md#run), Claude Code, Codex or your own.
 
 Related pages: [Tutorial: first agent run](../tutorials/first-agent-run.md) for a first run, [Explanation: agent budgets and sandbox](../explanation/agent-budgets-and-sandbox.md) for why the budget and sandbox work as they do.
 
@@ -49,7 +49,8 @@ Per client: [Claude Code](../how-to/agent-claude-code.md), [Codex](../how-to/age
 | `record.jsonl` | server | run history, one JSON event per line; see [Run record](#run-record) |
 | `ledger.jsonl` | server | budget: one `charge`, `refuse`, `fail` or `reset` per line. The only source of truth for spend |
 | `jobs/<handle>.json` | server | one file per job: request, state, result |
-| `edits/` | server | `manifest.json` plus one `<sha256>.safetensors` per stored edit |
+| `edits/` | server | `manifest.json` plus `<sha256>.safetensors` files. Per edit: the stored edit, rounded to the base tensor's dtype (`sha256`; the weight the model runs and `confirm` scores), and the edit as sent, float32 and not rounded (`float_sha256`; the same file on an F32 base). Export takes the change from the float32 one |
+| `confirm/` | server | checkpoints of `confirm` outputs, one chunk at a time, so a query sent again after a kill generates only the items not yet written |
 | `forward/<id>/` | server | results of one `forward_pass` job: `<key>.npy` arrays, `texts*.json` |
 | `kernel/` | agent code | the only directory `exec_python` code can write |
 | `kernel.log`, `kernel.started` | server | the kernel process's log, and a marker that a kernel has run here |
@@ -92,7 +93,7 @@ All four keys are required. 0 allows none.
 |---|---|---|---|---|
 | `exec_python` | `code`: string | `{"handle", "state": "queued"}` | 1 `code_runs` when the job finishes | submit, then poll |
 | `forward_pass` | `request`: object | `{"handle", "state": "queued"}` | 1 `forward_passes` when the job finishes | submit, then poll |
-| `status` | `handle`: string | the job plus `budget` | nothing | sync |
+| `status` | `handle`: string; `wait_s`: number, default 0 | the job plus `budget` | nothing | sync |
 | `finish` | `summary`: string | `{"state": "finished", "budget", "export"}` | nothing | sync, works once |
 | `report_usage` | `tokens`, `dollars`, `turn`, `model` | `{"budget", "over"}` | `tokens` and `dollars` | sync, editor-only |
 | `check_spend` | `estimate` | `{"ok", "budget"}` | nothing | sync, editor-only |
@@ -103,14 +104,14 @@ A refusal is an ordinary tool result with an `error` key, not an MCP protocol er
 
 ### Jobs and `status`
 
-`exec_python` and `forward_pass` return at once. The work runs in a background thread. Call `status(handle, wait_s=50)` to block until `state` is `done` or `failed` (at most 55 s per call), instead of polling: every poll costs editor tokens.
+`exec_python`, `forward_pass` and `confirm` return at once. The work runs in a background thread. Call `status(handle, wait_s=50)` to block until `state` is `done` or `failed` (at most 55 s per call), instead of polling: every poll costs editor tokens.
 
 `status` returns:
 
 | Key | Value |
 |---|---|
-| `handle` | `exec-<16 hex digits>` or `forward-<16 hex digits>` |
-| `kind` | `exec` or `forward` |
+| `handle` | `exec-<16 hex digits>`, `forward-<16 hex digits>` or `confirm-<16 hex digits>` |
+| `kind` | `exec`, `forward` or `confirm` |
 | `state` | `queued`, `running`, `done` or `failed` |
 | `params` | the request as stored; a `forward_pass` request has its defaults filled in |
 | `result` | object when `done`, else `null` |
@@ -123,7 +124,7 @@ A refusal is an ordinary tool result with an `error` key, not an MCP protocol er
 
 ### `exec_python`
 
-Runs one cell in a sandboxed kernel that has numpy (`np`) and the standard library only. Variables stay between cells. The kernel's helpers (`NAMES`, `names()`, `load`, `load_original`, `save_edit`, `drop_edit`, `edited()`, `forward_result`) are described in [Explanation: agent budgets and sandbox](../explanation/agent-budgets-and-sandbox.md#the-sandbox).
+Runs one cell in a sandboxed kernel that has numpy (`np`) and the standard library only. Variables stay between cells. The kernel's helpers (`NAMES`, `names()`, `load`, `load_original`, `save_edit`, `drop_edit`, `edited()`, `forward_result`) are described in [Explanation: agent budgets and sandbox](../explanation/agent-budgets-and-sandbox.md#the-sandbox). The tool description lists them too, so a client that shows only tool descriptions can find them. `save_edit(name, w)` takes the full edited weight, same shape as the base; it is refused when its relative Frobenius change from the base is above 0.5.
 
 Job `result`:
 
@@ -137,7 +138,7 @@ A cell that raises still ends `done`, with `ok: false`, and costs 1 `code_runs`.
 
 ### `forward_pass`
 
-Runs the model in the server process, on the base or the edited weights. The request is checked in the tool call; a bad one is refused for free and leaves no job. An unknown key is refused.
+Runs the model in the server process, on the base or the edited weights. The model loads with `AutoModelForCausalLM`, or with `AutoModelForImageTextToText` when the causal LM class does not map its config (Granite Vision, for example); such a model runs on text alone. The request is checked in the tool call; a bad one is refused for free and leaves no job. An unknown key is refused.
 
 `"kind": "teacher_forced"`:
 
@@ -189,9 +190,20 @@ The result is `{"state": "finished", "budget": {...}}` plus one of:
 
 A failed export does not stop the run from finishing. Inspect the adapter with [`astro-weights inspect`](../how-to/inspect-adapter.md).
 
+### `confirm`
+
+Only with `confirm` in `run.json`. One query scores the stored edits on the confirm items against the current best. The pass rules for `target` `accuracy` and `tokens` are in [How-to: run the 0.3 gate](../how-to/run-gate.md#confirm-tool-for-agents).
+
+- Job `result` is exactly `{"passed": bool}`: no score, no item count, no item, no timing.
+- Any error inside a query also gives `{"passed": false}`; only the error's type name goes to the record.
+- With `confirm.max_cap_hit` set, a query fails when either arm is over the share. It also fails when an arm's outputs carry no valid cap data.
+- A query counts toward `confirm.max_queries` once it has a `confirm_result` event. A query the server was killed in gets one `confirm_interrupted` event at the next start and does not count.
+- Past `confirm.max_queries` the call is refused and nothing is queued.
+- The items file is read by the server at start. The kernel sandbox cannot read it and no tool returns it.
+
 ### Editor-only tools
 
-`report_usage`, `check_spend` and `report_refusal` are for the client program, not for the model. A client that shows tools to a model should hide these three; the built-in editors do. Claude Code and Codex show all seven.
+`report_usage`, `check_spend` and `report_refusal` are for the client program, not for the model. A client that shows tools to a model should hide these three; the built-in editors do. Claude Code and Codex show every tool.
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -250,6 +262,11 @@ Every refusal is free.
 | `sandbox_unavailable` | `tool`, `error` | `exec_python` was called with no sandbox |
 | `unsafe_kernel` | none | the server started with `--unsafe-kernel` |
 | `sandbox_compat` | `lost` | the kernel runs under bwrap without `--disable-userns` (`kernel.allow_nested_userns` on bwrap older than 0.8) |
+| `confirm_query` | `query` | a `confirm` call was queued |
+| `confirm_base` | `n`, `base_correct`, `base_hit_cap`; `base_tokens` with `target` `tokens` | the base model was scored. Always with `target` `tokens`; with `accuracy` only when `max_cap_hit` is set |
+| `confirm_result` | `query`, `n`, `passed`, `best`, `bar`, `candidate`, `correct`; `best_candidate` on a pass; `error` (type name) on an error; `hit_cap` and, on a guard fail, `cap_over` with `max_cap_hit`; `target`, `tokens`, `bar_tokens`, `base_correct` and `hit_cap` with `target` `tokens` | a query ended |
+| `confirm_interrupted` | `query` | at start, for each `confirm_query` with no result |
+| `confirm_export` | `best_candidate`, `exported_candidate`, `exported_is_best` | `finish` checked whether the exported edits are the last that passed |
 | `summary` | `text` | `finish` |
 | `export` | `adapter`, `gguf`, `residuals`, `rank` | `finish` exported the edits |
 | `export_skipped` | `reason` | `finish` found no edits |

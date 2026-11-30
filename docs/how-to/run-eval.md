@@ -195,10 +195,12 @@ astro-weights eval base.jsonl edit.jsonl
 This prints the [`format_report`](compare-arms.md) output:
 
 ```text
-n=4 items  base=0.0000  edit=0.0000
-score diff=+0.0000  SE=0.0000  95% CI [+0.0000, +0.0000]; not significant; smallest detectable difference at this n is 0.0000
-McNemar exact p=1  (base-only right=0, edit-only right=0)
-tokens: base=6.0  edit=6.0  diff=+0.0 (+0.0%)  bootstrap 95% CI [+0.0, +0.0]; not significant; smallest detectable difference at this n is 0.0
+n=4 items  K=1  base=0.0000  edit=0.0000
+score diff=+0.0000  SE=0.0000  95% CI [-0.4899, +0.4899] (newcombe)  corr=nan  MDE=0.0000; not significant; smallest detectable difference at this n is 0.0000
+score diff bootstrap 95% CI [+0.0000, +0.0000]  MDE=0.0000
+Wilson 95% CI: base [0.0000, 0.4899]  edit [0.0000, 0.4899]; Newcombe 95% CI of diff [-0.4899, +0.4899]  MDE=0.0000
+McNemar exact p=1  (base-only right=0, edit-only right=0)  MDE=0.0000
+tokens: base=6.0  edit=6.0  diff=+0.0 (+0.0%)  bootstrap 95% CI [+0.0, +0.0]  MDE=0.0; not significant; smallest detectable difference at this n is 0.0
 cap-hit rate: base=1.000  edit=1.000
 WARNING: only 4 items (<100); intervals are unreliable
 

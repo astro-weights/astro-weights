@@ -36,7 +36,7 @@ CI runs the same checks on Python 3.12 to 3.14. Tests that need a GPU are marked
 
 Other CI jobs: `wheel-smoke` builds the wheel, installs it alone in a clean venv and runs the CLI; `test-lowest` runs the tests with `--resolution lowest-direct`, so a dependency floor in `pyproject.toml` (for example `torch>=2.4` in the `hf` extra) must really work; `test-os` runs the core tests on macOS and Windows; `dco` checks sign-offs. The Linux test jobs install bubblewrap, so the sandbox tests run for real. Tests run in parallel (`-n auto`, pytest-xdist).
 
-Required checks on `main` are `ci-ok` and `changelog`. `ci-ok` passes when every CI job passed or was skipped. A PR runs a fast tier: `test` on Python 3.12 and 3.14, plus `test-lowest`, but no `test-os`, and no tests at all when the PR only touches paths no test reads (`changes/`, `docs/` outside `tutorials/` and `how-to/`, top-level `.md` files other than `README.md`, `zensical.toml`). PRs merge through the merge queue, which runs the full suite (all Python versions, `test-os`) before the squash merge. A weekly `Canary` workflow tests against peft and transformers `main`; it is not a required check, and a red run means upstream moved, not that a PR broke. A red Canary, or a red CI run on `main`, opens an issue.
+Required checks on `main` are `ci-ok` and `changelog`. `ci-ok` passes when every CI job passed or was skipped. A PR runs a fast tier: `test` on Python 3.12 and 3.14, plus `test-lowest`, but no `test-os`, and no tests at all when the PR only touches paths no test reads (`changes/`, `docs/` outside `tutorials/` and `how-to/`, top-level `.md` files other than `README.md`, `zensical.toml`). PRs merge through the merge queue, which runs the full suite (all Python versions, `test-os` on Windows) before the squash merge. `test-os` on macOS runs after the merge, on the push to `main`, and on PRs to a `release/*` branch. A weekly `Canary` workflow tests against peft and transformers `main`; it is not a required check, and a red run means upstream moved, not that a PR broke. A red Canary, or a red CI run on `main`, opens an issue.
 
 `test-hf` also enforces coverage: `--cov=astro_weights --cov-branch --cov-fail-under=95`, so branch coverage below 95% fails it. Run the same locally with `uv run --extra hf --extra eval --extra gguf --extra mcp --extra hosted pytest --cov=astro_weights --cov-branch --cov-fail-under=95`.
 
@@ -111,7 +111,7 @@ git commit -s
 
 which adds a line like `Signed-off-by: Your Name <you@example.com>` to the commit message.
 
-The `dco` job in CI checks every commit in a PR for a sign-off line matching its author; it is part of the required `ci-ok` check, so a PR with an unsigned commit cannot merge. To fix a missing sign-off, run `git rebase --signoff main` and force-push your branch.
+The `dco` job in CI checks every commit in a PR for a sign-off line matching its author; it is part of the required `ci-ok` check, so a PR with an unsigned commit cannot merge. The job is skipped on Dependabot PRs. To fix a missing sign-off, run `git rebase --signoff main` and force-push your branch.
 
 ## AI tools
 
