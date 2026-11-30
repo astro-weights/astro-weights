@@ -114,7 +114,7 @@
  "astro_weights.export.gguf": {
   "gguf_tensor_name": "(module: str) -> str",
   "read_lora_gguf": "(path: pathlib.Path | str) -> tuple[dict[str, tuple[numpy.ndarray, numpy.ndarray]], dict[str, object]]",
-  "save_lora_gguf": "(edit: astro_weights.edits.core.Edit, path: pathlib.Path | str, architecture: str, *, overwrite: bool = False) -> None",
+  "save_lora_gguf": "(edit: astro_weights.edits.core.Edit, path: pathlib.Path | str, architecture: str, *, overwrite: bool = False, heads: tuple[int, int] | None = None) -> None",
   "splice_gguf": "(base: pathlib.Path | str, out: pathlib.Path | str, replace: collections.abc.Mapping[str, numpy.ndarray], out_type: str = 'q8_0') -> None",
   "verify_splice": "(base: pathlib.Path | str, out: pathlib.Path | str, names: list[str], seed: int = 0) -> list[str]"
  },

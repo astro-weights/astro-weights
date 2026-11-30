@@ -49,9 +49,8 @@ _MODULE = re.compile(
     r"(?:^|\.)layers\.(\d+)\.("
     r"mlp\.(?:down|gate|up)_proj|self_attn\.[qkvo]_proj)$"
 )
-# Archs whose converter keeps HF q_proj/k_proj rows as they are; llama-family
-# converters (LlamaModel.permute, e.g. llama, granite) reorder them, so an HF q/k
-# delta would be wrong there. Gemma 3/4 converters (Gemma3Model) do not permute.
+# Archs whose converter keeps HF q_proj/k_proj rows as they are (Gemma 3/4
+# converters, Gemma3Model, do not permute).
 _QK_PLAIN_ARCHS = (
     "gemma3",
     "gemma4",
@@ -61,6 +60,9 @@ _QK_PLAIN_ARCHS = (
     "qwen35",
     "qwen35moe",
 )
+# Archs whose converter reorders q/k rows (LlamaModel.permute; GraniteModel
+# inherits it). Their q/k tensors are written permuted, which needs head counts.
+_PERMUTE_ARCHS = ("llama", "granite")
 _QK = re.compile(r"^blk\.\d+\.attn_[qk]\.weight$")
 _BLK = re.compile(r"blk\.(\d+)\.")
 _SAMPLE = 20
@@ -228,33 +230,91 @@ def gguf_tensor_name(module: str) -> str:
     return f"blk.{m.group(1)}.{SUFFIXES[m.group(2)]}.weight"
 
 
-def _check_qk_arch(arch: str, names: Iterable[str]) -> None:
-    """Refuse q/k tensors for an arch whose converter reorders their rows."""
-    if arch not in _QK_PLAIN_ARCHS and any(_QK.match(n) for n in names):
-        raise ValueError(
-            f"architecture {arch!r}: q/k rows are reordered by llama.cpp for this "
-            f"arch, so q_proj/k_proj deltas cannot be exported; supported for "
-            f"q_proj/k_proj: {', '.join(_QK_PLAIN_ARCHS)}"
-        )
+def _qk_heads(name: str, rows: int, heads: tuple[int, int]) -> int:
+    """Head count that splits the rows of q/k tensor `name`; ValueError if none."""
+    n = heads[0] if name.endswith("attn_q.weight") else heads[1]
+    if n < 1 or rows % (2 * n):
+        raise ValueError(f"{name}: {rows} rows are not divisible by 2 * {n} heads")
+    return n
 
 
-def _lora_tensor_names(edit: Edit, architecture: str) -> dict[str, str]:
+def _permute_rows(
+    name: str, w: np.ndarray, heads: tuple[int, int] | None
+) -> np.ndarray:
+    """`w` (HF row order, rows first) in llama.cpp's q/k row order for `name`.
+
+    Mirrors LlamaModel.permute: q uses n_head, k uses n_kv_head. Any other
+    tensor, or `heads` None, comes back unchanged.
+    """
+    if heads is None or not _QK.match(name):
+        return w
+    n = _qk_heads(name, w.shape[0], heads)
+    return (
+        w.reshape(n, 2, w.shape[0] // n // 2, *w.shape[1:])
+        .swapaxes(1, 2)
+        .reshape(w.shape)
+    )
+
+
+def _check_qk_arch(
+    arch: str, names: Iterable[str], heads: tuple[int, int] | None = None
+) -> tuple[int, int] | None:
+    """Heads to permute q/k rows with for `arch` (None: write them as they are).
+
+    Refuses q/k tensors for an arch whose row order is unknown, and for a
+    permuting arch when `heads` is missing.
+    """
+    if arch in _QK_PLAIN_ARCHS or not any(_QK.match(n) for n in names):
+        return None
+    if arch in _PERMUTE_ARCHS:
+        if heads is None:
+            raise ValueError(
+                f"architecture {arch!r}: llama.cpp reorders q/k rows, so q_proj/k_proj "
+                "deltas need the head counts (heads=(n_head, n_kv_head))"
+            )
+        return heads
+    raise ValueError(
+        f"architecture {arch!r}: q/k rows are reordered by llama.cpp for this "
+        f"arch, so q_proj/k_proj deltas cannot be exported; supported for "
+        f"q_proj/k_proj: {', '.join(_QK_PLAIN_ARCHS)} (rows as they are), "
+        f"{', '.join(_PERMUTE_ARCHS)} (rows permuted, head counts needed)"
+    )
+
+
+def _lora_tensor_names(
+    edit: Edit, architecture: str, heads: tuple[int, int] | None = None
+) -> dict[str, str]:
     """GGUF tensor name per module; ValueError if `save_lora_gguf` would refuse it."""
     names = {d.module: gguf_tensor_name(d.module) for d in edit.deltas}
     if len(set(names.values())) != len(names):
         raise ValueError("two modules map to the same GGUF tensor")
-    _check_qk_arch(architecture, names.values())
+    use = _check_qk_arch(architecture, names.values(), heads)
+    if use is not None:
+        for d in edit.deltas:
+            if _QK.match(names[d.module]):
+                _qk_heads(names[d.module], d.B.shape[0], use)
     return names
 
 
 def save_lora_gguf(
-    edit: Edit, path: Path | str, architecture: str, *, overwrite: bool = False
+    edit: Edit,
+    path: Path | str,
+    architecture: str,
+    *,
+    overwrite: bool = False,
+    heads: tuple[int, int] | None = None,
 ) -> None:
-    """Write edit as a llama.cpp LoRA adapter GGUF (alpha = rank, so scale 1)."""
+    """Write edit as a llama.cpp LoRA adapter GGUF (alpha = rank, so scale 1).
+
+    For `llama` and `granite`, q_proj/k_proj need `heads=(n_head, n_kv_head)`:
+    llama.cpp's converter reorders those rows, so the B rows are written in that
+    order (A is unchanged). Other archs ignore `heads`.
+    """
     out = Path(path)
     if out.exists() and not overwrite:
         raise FileExistsError(f"{out} exists; pass overwrite=True to replace it")
-    names = _lora_tensor_names(edit, architecture)
+    names = _lora_tensor_names(edit, architecture, heads)
+    use = heads if architecture in _PERMUTE_ARCHS else None
     tmp = _make_tmp(out)
     try:
         writer = gguf.GGUFWriter(tmp, architecture)
@@ -264,7 +324,7 @@ def save_lora_gguf(
         for d in edit.deltas:
             base = names[d.module]
             writer.add_tensor(base + SUFFIX_A, d.A)
-            writer.add_tensor(base + SUFFIX_B, d.B)
+            writer.add_tensor(base + SUFFIX_B, _permute_rows(base, d.B, use))
         writer.write_header_to_file()
         writer.write_kv_data_to_file()
         writer.write_tensors_to_file(progress=False)
@@ -282,7 +342,8 @@ def read_lora_gguf(
 
     Only F32 and F16 tensors are accepted. B and A are the raw factors; the
     LoRA scale is not applied: delta = (meta["alpha"] / rank) * B @ A, with
-    rank = A.shape[0].
+    rank = A.shape[0]. Tensors come back in GGUF order: for `llama` and `granite`
+    the q/k rows of B are in llama.cpp's permuted order, not the HF order.
     """
     reader = _open(path)
     meta: dict[str, object] = {}
@@ -378,6 +439,19 @@ def _as_float_array(name: str, value: object) -> np.ndarray:
     return arr
 
 
+def _base_heads(reader: gguf.GGUFReader, arch: str) -> tuple[int, int]:
+    """(n_head, n_kv_head) from the base GGUF's `{arch}.attention.head_count[_kv]`."""
+    out: list[int] = []
+    for key in ("head_count", "head_count_kv"):
+        f = reader.get_field(f"{arch}.attention.{key}")
+        if f is None or f.types[0] == VT.ARRAY:
+            raise ValueError(
+                f"base GGUF needs a single {arch}.attention.{key} to permute q/k rows"
+            )
+        out.append(int(f.contents()))
+    return out[0], out[1]
+
+
 def splice_gguf(
     base: Path | str,
     out: Path | str,
@@ -388,7 +462,8 @@ def splice_gguf(
 
     Other tensors are copied as raw bytes with their original type. Replacement
     arrays are HF [out, in] weights; a transposed array is accepted and
-    transposed back.
+    transposed back. For `llama` and `granite`, q/k replacements are reordered
+    to llama.cpp's row order using the head counts in the base GGUF.
     """
     if out_type not in OUT_TYPES:
         raise ValueError(
@@ -406,7 +481,11 @@ def splice_gguf(
     missing = sorted(set(replace) - {t.name for t in reader.tensors})
     if missing:
         raise ValueError(f"tensors not in base: {missing}")
-    _check_qk_arch(arch, replace)
+    heads = None
+    if arch in _PERMUTE_ARCHS and any(_QK.match(n) for n in replace):
+        heads = _check_qk_arch(arch, replace, _base_heads(reader, arch))
+    else:
+        _check_qk_arch(arch, replace)
     _check_not_mtp(reader, arch, list(replace))
     arrays = {n: _as_float_array(n, v) for n, v in replace.items()}
 
@@ -426,7 +505,7 @@ def splice_gguf(
                         f"{t.name}: replacement shape {arr.shape} vs expected {want}"
                     )
                 arr = arr.T
-            arr = np.ascontiguousarray(arr, dtype=np.float32)
+            arr = np.ascontiguousarray(_permute_rows(t.name, arr, heads), np.float32)
             writer.add_tensor(t.name, quantize(arr, qt), raw_dtype=qt)
         writer.write_header_to_file()
         writer.write_kv_data_to_file()
