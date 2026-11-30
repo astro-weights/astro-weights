@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - `astro-weights eval` on task records now reports cap-hit share (a task hit the cap when any assistant turn ended with `finish_reason` `length`; it was always 0) with its McNemar p, and prints the sign test p beside pass rate (it was only in `--json`).
+- Reading an API key from `api_key_env` / `--api-key-env` goes through one helper; errors name the variable, never the key. `HttpBackend` no longer shows `api_key` in its repr. (PR 228; merged before the release, note added after the tag.)
 
 ## [0.3.0] - 2026-11-26
 
