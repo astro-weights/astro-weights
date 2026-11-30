@@ -1107,6 +1107,7 @@ def _export(
     base_model: Path | None = None,
     merged: Path | None = None,
     out_type: str | None = None,
+    heads: tuple[int, int] | None = None,
 ) -> int:
     if gguf is None and card is None and splice is None:
         return _error("nothing to export; pass --gguf, --card and/or --splice")
@@ -1117,6 +1118,8 @@ def _export(
         return _error(bad)
     if gguf is not None and not (arch and arch.strip()):
         return _error("--gguf needs a non-empty --arch, e.g. --arch qwen35")
+    if heads is not None and gguf is None:
+        return _error("--heads needs --gguf")
     if gguf is not None and gguf.exists() and not force:
         return _error(f"{gguf} exists; pass --force to overwrite")
     if gguf is not None and directory.is_dir() and _inside_adapter(gguf, directory):
@@ -1147,7 +1150,9 @@ def _export(
             except ImportError:
                 return _error("GGUF export needs: pip install 'astro-weights[gguf]'")
             try:
-                _lora_tensor_names(edit, arch)  # refuse before anything is written
+                _lora_tensor_names(
+                    edit, arch, heads
+                )  # refuse before anything is written
             except ValueError as e:
                 return _error(str(e))
         if splice is not None and base_model is not None and merged is not None:
@@ -1157,7 +1162,7 @@ def _export(
                 return _error(str(e))
             written.append(path)
         if gguf is not None and arch is not None:
-            save_lora_gguf(edit, gguf, arch, overwrite=force)
+            save_lora_gguf(edit, gguf, arch, overwrite=force, heads=heads)
             written.append(str(gguf))
         hashes = {w: _file_sha256(Path(w)) for w in written if w.endswith(".gguf")}
         if text is not None:
@@ -1173,6 +1178,19 @@ def _export(
         for w in written:
             print(f"wrote {w}" + (f"  sha256 {hashes[w]}" if w in hashes else ""))
     return 0
+
+
+def _heads(text: str) -> tuple[int, int]:
+    """argparse type for --heads N,KV."""
+    try:
+        n, kv = (int(x) for x in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected N,KV (two integers), got {text!r}"
+        ) from None
+    if n < 1 or kv < 1:
+        raise argparse.ArgumentTypeError(f"head counts must be positive, got {text!r}")
+    return n, kv
 
 
 def _file_sha256(path: Path) -> str:
@@ -1633,6 +1651,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--arch", help="GGUF architecture, e.g. qwen35")
     p.add_argument(
+        "--heads",
+        metavar="N,KV",
+        type=_heads,
+        help="with --gguf: attention heads and KV heads; needed for q_proj/k_proj "
+        "on llama and granite",
+    )
+    p.add_argument(
         "--card", metavar="LICENSE", help="write README.md into DIR with this license"
     )
     p.add_argument(
@@ -1785,6 +1810,7 @@ def main(argv: list[str] | None = None) -> int:
             args.base_model,
             args.merged,
             args.out_type,
+            args.heads,
         )
     if args.command == "join":
         return _join(args.out, args.shards, args.json)

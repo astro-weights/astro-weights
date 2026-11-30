@@ -848,9 +848,9 @@ def test_qk_allowed_for_plain_archs(tmp_path: Path, arch: str, proj: str) -> Non
     assert (tmp_path / "a.gguf").exists()
 
 
-@pytest.mark.parametrize("arch", ["llama", "granite"])
+@pytest.mark.parametrize("arch", ["mistral", "phi3"])
 @pytest.mark.parametrize("proj", ["q_proj", "k_proj"])
-def test_qk_refused_for_llama_lora(tmp_path: Path, proj: str, arch: str) -> None:
+def test_qk_refused_for_unknown_arch_lora(tmp_path: Path, proj: str, arch: str) -> None:
     edit = Edit(
         (
             LowRankDelta(
@@ -882,7 +882,7 @@ def test_non_qk_allowed_for_llama(tmp_path: Path) -> None:
     assert (tmp_path / "a.gguf").exists()
 
 
-@pytest.mark.parametrize("arch", ["llama", "qwen35"])
+@pytest.mark.parametrize("arch", ["mistral", "qwen35"])
 def test_splice_qk_depends_on_base_arch(tmp_path: Path, arch: str) -> None:
     base = tmp_path / "b.gguf"
     w = GGUFWriter(base, arch)
@@ -894,7 +894,7 @@ def test_splice_qk_depends_on_base_arch(tmp_path: Path, arch: str) -> None:
     w.close()
     new = np.ones((8, 4), np.float32)
     out = tmp_path / "o.gguf"
-    if arch == "llama":
+    if arch == "mistral":
         with pytest.raises(ValueError, match="q/k rows are reordered"):
             splice_gguf(base, out, {"blk.0.attn_q.weight": new}, "f16")
         assert not out.exists()
