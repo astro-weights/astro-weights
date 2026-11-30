@@ -17,10 +17,11 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}  # every main commit keeps its own result
 
 jobs:
-  # PR to main: fast tier (Linux 3.12/3.14 + coverage). Merge queue, push to main,
+  # PR to main: fast tier (Linux 3.12/3.14 + coverage + lowest pins). Merge queue, push to main,
   # PR to release/*: full tier. Tests skipped only on PRs that touch no file a test reads.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
       full: ${{ steps.scope.outputs.full }}
@@ -48,11 +49,14 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/main' }}  # PR and queue runs restore main's cache
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy src tests
@@ -62,6 +66,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -80,12 +85,14 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}  # PR and queue runs restore main's cache
       - run: uv run pytest -m "not gpu" -n auto
 
   test-hf:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,12 +107,14 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}  # PR and queue runs restore main's cache
       - name: NLTK data for IFEval parity tests
         run: uv run --extra hf --extra eval --extra gguf --extra mcp --extra hosted python -m nltk.downloader -q punkt_tab
       - run: uv run --extra hf --extra eval --extra gguf --extra mcp --extra hosted pytest -m "not gpu" --cov=astro_weights --cov-branch --cov-fail-under=95 -n auto
 
   wheel-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,6 +122,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}  # PR and queue runs restore main's cache
       - name: Build sdist and wheel
         run: uv build --out-dir dist
       - name: Check sdist and wheel contents
@@ -148,10 +158,12 @@ jobs:
           PY
           "$RUNNER_TEMP/smoke/bin/astro-weights" inspect "$RUNNER_TEMP/adapter"
 
+  # Every code PR, not only queue: lowest-pin break (PR 217, 2026-11-30) showed only after enqueue.
   test-lowest:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -173,6 +185,7 @@ jobs:
         with:
           python-version: "3.12"
           cache-suffix: lowest-${{ matrix.part }}  # own cache key; lowest resolution differs from uv.lock
+          save-cache: ${{ github.ref == 'refs/heads/main' }}  # PR and queue runs restore main's cache
       - name: Core, lowest direct dependencies
         if: matrix.part == 'core'
         run: uv run --resolution lowest-direct pytest -m "not gpu" -n auto
@@ -189,6 +202,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +214,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}  # PR and queue runs restore main's cache
       - run: uv run pytest -m "not gpu" -n auto
       # 0.2.0 exit criterion: scripted editor run on tiny model passes on macOS (core run above skips these: no mcp).
       - if: runner.os == 'macOS'
@@ -207,6 +222,7 @@ jobs:
 
   zizmor:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -222,6 +238,7 @@ jobs:
   dco:
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,9 +260,27 @@ jobs:
     if: always()
     needs: [changes, lint, test, test-hf, wheel-smoke, test-lowest, test-os, zizmor, dco]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
           for r in $RESULTS; do case "$r" in success|skipped) ;; *) echo "::error::a needed job ended $r"; exit 1 ;; esac; done
+
+  # Red main: open one issue (or comment on it), so red not unseen.
+  main-red:
+    if: failure() && github.event_name == 'push'
+    needs: ci-ok
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BODY: "CI red, main, ${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          n=$(gh issue list --state open --search 'in:title "CI red on main"' --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"; else gh issue create --title "CI red on main" --body "$BODY"; fi

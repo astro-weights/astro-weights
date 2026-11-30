@@ -9,6 +9,7 @@ permissions: {}
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write  # Sigstore signing for the provenance attestation
@@ -47,6 +48,7 @@ jobs:
   testpypi:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: testpypi
       url: https://test.pypi.org/p/astro-weights
@@ -64,6 +66,7 @@ jobs:
   pypi:
     needs: testpypi
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: pypi
       url: https://pypi.org/p/astro-weights
@@ -79,6 +82,7 @@ jobs:
   github-release:
     needs: pypi
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
