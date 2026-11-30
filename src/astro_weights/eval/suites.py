@@ -21,7 +21,7 @@ from typing import Any
 
 from astro_weights.eval.grade import answer_part, grade_choice, grade_math
 from astro_weights.eval.images import _mime
-from astro_weights.eval.teds import csv_teds
+from astro_weights.eval.teds import teds_csv
 from astro_weights.eval.varex import grade_varex, n_fields, varex_prompt
 
 __all__ = [
@@ -461,7 +461,7 @@ def load_suite(
       Only shard 000 of the ChartNet `core_permissive` config is ever read. The
       items are the first `n` rows by sha256 of `<seed>:<id>` (`n` is required,
       at most the shard's rows), so a sample is stable and the same however the
-      rows are ordered. chartnet_csv is graded by CSV TEDS; chartnet_summary has
+      rows are ordered. chartnet_csv is graded by `teds_csv` (own CSV to table rule, not comparable with the card's TEDS); chartnet_summary has
       no grader yet.
     - varex: the Granite Vision 5.0 key-value prompt with the document's JSON
       schema (`varex.varex_prompt`) and the 200 DPI page image. Gold is the
@@ -520,8 +520,8 @@ def suite_grader(name: str) -> Callable[[Mapping[str, Any], str], float]:
 
     gsm8k uses `grade_math` (needs the `eval` extra), mmlu_pro `grade_choice`,
     ifeval strict prompt-level accuracy (`grade_ifeval`; 1.0 only when every
-    instruction is followed), chartnet_csv the TEDS of the answer's CSV against
-    the gold CSV (`csv_teds`; a Markdown code fence around the CSV is removed) and
+    instruction is followed), chartnet_csv `teds_csv` of the answer's CSV against
+    the gold CSV (`teds_csv`; a Markdown code fence around the CSV is removed) and
     varex the share of the document's scored fields answered right
     (`varex.grade_varex`; the fence is removed too). chartnet_summary has no
     grader yet. Text before the last `</think>` is ignored.
@@ -547,7 +547,7 @@ def suite_grader(name: str) -> Callable[[Mapping[str, Any], str], float]:
     if name == "chartnet_csv":
 
         def chartnet_csv(item: Mapping[str, Any], answer: str) -> float:
-            return csv_teds(_unfence(answer_part(answer)), item["gold"])
+            return teds_csv(_unfence(answer_part(answer)), item["gold"])
 
         return chartnet_csv
     if name == "chartnet_summary":
