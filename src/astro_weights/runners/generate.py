@@ -1,6 +1,8 @@
 """Run one eval arm: greedy or sampled, records written as made, settings recorded."""
 
 import hashlib
+import importlib
+import io
 import json
 import os
 import random
@@ -18,6 +20,7 @@ from astro_weights.eval.header import (
     system_header,
     write_header,
 )
+from astro_weights.eval.images import read_image
 from astro_weights.eval.records import _repair_tail, _split_tail
 from astro_weights.runners.header_guard import kept_header
 
@@ -112,6 +115,32 @@ def _prompt_text(
     return prompt, False
 
 
+def _image_text(processor: Any, prompt: str, system: str | None) -> str:
+    """Prompt text of an image item: the processor's chat template, image part first."""
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": [{"type": "image"}, {"type": "text", "text": prompt}],
+        }
+    ]
+    if system is not None:
+        messages.insert(
+            0, {"role": "system", "content": [{"type": "text", "text": system}]}
+        )
+    return str(
+        processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+    )
+
+
+def _load_image(item: Mapping[str, Any]) -> Any:
+    """The item's image as a PIL image, hash checked now (Pillow comes with the
+    vision processors of transformers; it is imported only here)."""
+    data, _ = read_image(str(item["item_id"]), item["image"])
+    return importlib.import_module("PIL.Image").open(io.BytesIO(data)).convert("RGB")
+
+
 def _check_items(items: Sequence[Mapping[str, Any]]) -> None:
     seen: set[str] = set()
     for item in items:
@@ -190,8 +219,17 @@ def generate_records(
     sampling: Mapping[str, float] | None = None,
     system: str | None = None,
     header: Mapping[str, Any] | None = None,
+    processor: Any = None,
 ) -> list[Record]:
     """Generate and score each item; items carry `item_id`, `prompt`, `gold`.
+
+    An item may also carry `"image": {"path", "sha256"}` (path absolute, as
+    `load_items` returns it). Such an item needs `processor` (the model's
+    `AutoProcessor`; `model` an image-text model) and `chat=True`, and runs alone
+    (`batch_size` 1). Its text comes from `processor.apply_chat_template` (image part,
+    then text part) and its inputs from `processor(text=..., images=...)`;
+    `tokenizer` still decodes. The image hash is checked when it is read, and
+    `prompt_hash` covers the image by its sha256. Text-only items are unchanged.
 
     `scorer(gold, output)` sees the full decoded text. If the model emits a think
     block, wrap the scorer yourself (e.g. with `answer_part`), or a `\\boxed{}`
@@ -261,12 +299,29 @@ def generate_records(
             "batch_size > 1 needs a pad token and the tokenizer has none. "
             "Set one, e.g. tokenizer.pad_token = tokenizer.eos_token"
         )
-    prompts = [_prompt_text(tokenizer, item["prompt"], chat, system) for item in items]
-    bare = prompts if system is None else [
-        _prompt_text(tokenizer, item["prompt"], chat) for item in items
-    ]  # fmt: skip
+    pics = [item for item in items if item.get("image") is not None]
+    if pics:
+        if processor is None:
+            raise ValueError(
+                f"item {str(pics[0]['item_id'])!r} has an image: pass processor "
+                "(the model's AutoProcessor)"
+            )
+        if not chat or batch_size > 1:
+            raise ValueError("image items need chat=True and batch_size=1")
+        for item in pics:  # a bad pin fails before any generation
+            read_image(str(item["item_id"]), item["image"])
+
+    def text_of(item: Mapping[str, Any], system: str | None) -> tuple[str, bool]:
+        if item.get("image") is None:
+            return _prompt_text(tokenizer, item["prompt"], chat, system)
+        return _image_text(processor, item["prompt"], system), True
+
+    prompts = [text_of(item, system) for item in items]
+    bare = prompts if system is None else [text_of(item, None) for item in items]
     hashes = {
-        str(item["item_id"]): prompt_hash(text)
+        str(item["item_id"]): prompt_hash(
+            text + (f"\nimage:{img['sha256']}" if (img := item.get("image")) else "")
+        )
         for item, (text, _) in zip(items, bare, strict=True)
     }
     path = None if out is None else Path(out)
@@ -286,7 +341,7 @@ def generate_records(
         with path.open("a", encoding="utf-8") if path else nullcontext() as sink:
             for rec in _generate(
                 model, tokenizer, entries, set(done), arm, scorer,
-                max_new_tokens, seed, batch_size, sampling, hashes,
+                max_new_tokens, seed, batch_size, sampling, hashes, processor,
             ):  # fmt: skip
                 done[rec.item_id] = rec
                 if sink is not None:
@@ -310,6 +365,7 @@ def _generate(
     batch_size: int,
     sampling: Mapping[str, float] | None,
     hashes: Mapping[str, str],
+    processor: Any = None,
 ) -> Iterator[Record]:
     torch.manual_seed(seed)
     eos = model.generation_config.eos_token_id
@@ -327,11 +383,12 @@ def _generate(
         if sampling is not None:  # a resume reaches this batch with the same state
             torch.manual_seed(random.Random(f"{seed}:{start}").getrandbits(63))
         if batch_size == 1:
-            _, text, templated = chunk[0]
+            item, text, templated = chunk[0]
+            image = None if item.get("image") is None else _load_image(item)
             rows = [
                 _run_one(
                     model, tokenizer, text, templated, max_new_tokens, eos_ids,
-                    sampling,
+                    sampling, processor, image,
                 )
             ]  # fmt: skip
         else:
@@ -366,9 +423,14 @@ def _run_one(
     max_new_tokens: int,
     eos_ids: set[int],
     sampling: Mapping[str, float] | None = None,
+    processor: Any = None,
+    image: Any = None,
 ) -> tuple[str, int, bool]:
-    """(output, n_output_tokens, hit_cap) for one unpadded prompt."""
-    enc = tokenizer(text, return_tensors="pt", add_special_tokens=not templated)
+    """(output, n_output_tokens, hit_cap) for one unpadded prompt (and its image)."""
+    if image is not None:
+        enc = processor(text=[text], images=[image], return_tensors="pt")
+    else:
+        enc = tokenizer(text, return_tensors="pt", add_special_tokens=not templated)
     enc = enc.to(model.device)
     with torch.no_grad():
         out = model.generate(
