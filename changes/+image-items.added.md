@@ -1,1 +1,0 @@
-Eval items (`http` arms and `generate_records`/`generate_records_http`) may carry one pinned `image` (`{"path", "sha256"}`): the endpoint runner sends it as an OpenAI `image_url` data-URI part before the text part, and the HF runner takes a `processor=` argument for such items. Text-only items are unchanged.
