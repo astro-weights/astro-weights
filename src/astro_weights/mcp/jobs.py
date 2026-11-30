@@ -43,9 +43,11 @@ MAX_NEW_TOKENS = 32768
 class ConfirmConfig:
     """run.json's ``confirm`` object: the items the ``confirm`` tool grades on.
 
-    ``items`` is a JSONL file of ``{"item_id", "prompt", "gold"}`` read by the
+    ``items`` is a JSONL file of ``{"item_id", "prompt", "gold"}`` (plus an optional
+    ``image`` ``{"path", "sha256"}``, path relative to the file) read by the
     server only; a path inside the run directory is refused. ``grader`` names an
-    ``astro_weights.eval`` grader (``grade_<grader>``). ``margin`` is in items
+    ``astro_weights.eval`` grader (``grade_<grader>``) or is ``suite:<name>``, a
+    suite grader (``suite_grader(name)``, scores in [0, 1]). ``margin`` is in items
     correct per item (0.02 = 2 points); ``max_queries`` caps confirm calls.
     ``target`` (optional) is ``"accuracy"`` (default: beat the best by more than
     the margin) or ``"tokens"`` (fewer output tokens than the best, accuracy
@@ -229,8 +231,11 @@ def _confirm_config(path: Path, run_dir: Path, confirm: Any) -> ConfirmConfig | 
     margin, max_queries = confirm["margin"], confirm["max_queries"]
     if not isinstance(items, str) or not items:
         raise ValueError(f"{path}: confirm.items must be a non-empty string")
-    if grader not in GRADERS:
-        raise ValueError(f"{path}: confirm.grader must be one of {list(GRADERS)}")
+    suite = isinstance(grader, str) and grader.startswith("suite:") and len(grader) > 6
+    if grader not in GRADERS and not suite:
+        raise ValueError(
+            f"{path}: confirm.grader must be one of {list(GRADERS)} or suite:<name>"
+        )
     number = isinstance(margin, int | float) and not isinstance(margin, bool)
     if not number or not 0 <= margin < 1:
         raise ValueError(f"{path}: confirm.margin must be a number from 0 below 1")

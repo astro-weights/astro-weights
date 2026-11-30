@@ -30,6 +30,15 @@ the base counts go to a ``confirm_base`` event too, so a restart keeps them. The
 agent still sees only ``{"passed": false}``. Same rule as the gate's
 ``max_cap_hit`` (``GATE.toml``).
 
+Suite graders (``grader = "suite:<name>"``, any ``eval.suites.suite_grader`` name,
+e.g. ``suite:chartnet_csv``) score each item in [0, 1], so ``c`` is a float: the
+exact ``math.fsum`` of the item scores rounded to 9 decimals (so equal sums tie,
+float noise aside), and ``passes``/``passes_tokens`` compare it exactly against the
+margin (``Fraction``). The rule is otherwise unchanged; ``(c - b) / n`` is the paired
+mean score difference. Items with an ``image`` (``{"path", "sha256"}``, path relative
+to the items file's directory, as in eval items) run alone, one at a time, through
+the model's processor; a text row never serves an image item (see ``generator``).
+
 ``batch_size > 1`` generates that many items at once with left padding, for both
 arms alike; greedy outputs can then differ from ``batch_size = 1`` (see
 ``generate_records``).
@@ -52,14 +61,17 @@ base arm's outputs are reused the same way.
 import contextlib
 import hashlib
 import json
+import math
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from astro_weights.eval import grade_choice, grade_exact, grade_math
+from astro_weights.eval.images import read_image, resolve_image
+from astro_weights.eval.suites import suite_grader
 from astro_weights.mcp.handles import HandleStore
 from astro_weights.mcp.jobs import ConfirmConfig, Executor
 from astro_weights.mcp.record import RunRecord
@@ -81,7 +93,9 @@ GRADERS: dict[str, Callable[[str, str], bool]] = {
     "choice": grade_choice,
     "math": grade_math,
 }
+SUITE = "suite:"
 KIND = "confirm"
+Score = int | float  # items correct (int graders) or the sum of [0, 1] scores
 
 
 class CapHitsMissing(ValueError):
@@ -92,22 +106,34 @@ class ConfirmLimit(Exception):
     """``confirm.max_queries`` queries were already made."""
 
 
-def passes(correct: int, bar: int, n: int, margin: float) -> bool:
+def _exact(x: Score) -> Fraction:
+    """A score as its decimal text (floats rounded to 9 places), like the margin."""
+    return Fraction(x) if isinstance(x, int) else Fraction(str(round(x, 9)))
+
+
+def passes(correct: Score, bar: Score, n: int, margin: float) -> bool:
     """True iff ``correct`` beats ``bar`` by more than ``margin * n`` items.
 
     Exact: the margin is read as its decimal text, so 0.29 * 100 is 29, a tie.
+    Scores are read as decimals too (12.3 - 12 is 0.3, a tie at margin 0.003, n 100).
     """
-    return correct - bar > Fraction(str(margin)) * n
+    return _exact(correct) - _exact(bar) > Fraction(str(margin)) * n
 
 
 def passes_tokens(
-    correct: int, tokens: int, base_correct: int, bar_tokens: int, n: int, margin: float
+    correct: Score,
+    tokens: int,
+    base_correct: Score,
+    bar_tokens: int,
+    n: int,
+    margin: float,
 ) -> bool:
     """True iff ``tokens < bar_tokens`` and ``correct - base_correct >= -margin * n``.
 
     The margin is exact as in ``passes``: at n 100, margin 0.02, 2 items down holds.
     """
-    return tokens < bar_tokens and correct - base_correct >= -Fraction(str(margin)) * n
+    drop = _exact(correct) - _exact(base_correct)
+    return tokens < bar_tokens and drop >= -Fraction(str(margin)) * n
 
 
 def candidate_id(applied: dict[str, str]) -> str:
@@ -116,21 +142,59 @@ def candidate_id(applied: dict[str, str]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-Items = tuple[list[str], list[str], str]  # prompts, golds, file sha256
+class Items(NamedTuple):
+    """Prompts, golds, file sha256; ``rows`` (the whole item dicts, image path made
+    absolute) only for a file with images or a suite grader."""
+
+    prompts: list[str]
+    golds: list[str]
+    sha256: str
+    rows: list[dict[str, Any]] | None = None
+
+
+def _check_image(i: int, item: dict[str, Any], base: Path) -> None:
+    """Resolve ``item["image"]`` in place; ValueError naming line ``i`` if bad.
+
+    The path must stay inside ``base`` (the items file's directory); the file is
+    read, its sha256 and format are checked now, before any generation.
+    """
+    where = f"confirm.items line {i}: image"
+    try:
+        image = resolve_image(item["item_id"], item["image"], base)
+    except ValueError:
+        raise ValueError(
+            f'{where} must be {{"path", "sha256"}} (64 lowercase hex digits)'
+        ) from None
+    inside = Path(image["path"]).resolve().is_relative_to(base.resolve())
+    if Path(item["image"]["path"]).is_absolute() or not inside:
+        raise ValueError(f"{where} path must be relative, inside the items directory")
+    try:
+        read_image(item["item_id"], image)
+    except ValueError as exc:
+        why = str(exc)
+        if "cannot read" in why:
+            raise ValueError(f"{where} cannot be read") from None
+        if " has sha256 " in why:
+            raise ValueError(f"{where} does not match its sha256") from None
+        raise ValueError(f"{where} is not png, jpeg or webp") from None
+    item["image"] = image
 
 
 def read_items(path: Path) -> Items:
-    """(prompts, golds, file sha256) of a JSONL items file; ValueError if bad.
+    """(prompts, golds, file sha256, rows) of a JSONL items file; ValueError if bad.
 
-    Error messages name the line, never its content.
+    An optional ``image`` (``{"path", "sha256"}``, path relative to the file's
+    directory) is validated here, hash and format included. ``rows`` is None when no
+    item has an image and the file holds only the three string keys. Error messages
+    name the line, never its content.
     """
     try:
         data = Path(path).read_bytes()
     except OSError as exc:
         raise ValueError(f"confirm.items is not readable: {exc.strerror}") from None
-    prompts: list[str] = []
-    golds: list[str] = []
+    rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    base = Path(path).parent
     for i, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
         if not line.strip():
             continue
@@ -146,14 +210,24 @@ def read_items(path: Path) -> Items:
                 f"confirm.items line {i}: needs unique string item_id, prompt, gold"
             )
         seen.add(item["item_id"])
-        prompts.append(item["prompt"])
-        golds.append(item["gold"])
-    if not prompts:
+        if item.get("image") is not None:
+            _check_image(i, item, base)
+        rows.append(item)
+    if not rows:
         raise ValueError("confirm.items has no items")
-    return prompts, golds, hashlib.sha256(data).hexdigest()
+    plain = all(set(r) == {"item_id", "prompt", "gold"} for r in rows)
+    return Items(
+        [r["prompt"] for r in rows],
+        [r["gold"] for r in rows],
+        hashlib.sha256(data).hexdigest(),
+        None if plain else rows,
+    )
 
 
-def pin(cfg: ConfirmConfig, items: Items) -> dict[str, Any]:
+ItemsLike = Items | tuple[list[str], list[str], str]  # a bare 3-tuple still works
+
+
+def pin(cfg: ConfirmConfig, items: ItemsLike) -> dict[str, Any]:
     """What the run record pins of the confirm setup: no path, no item.
 
     ``target`` and ``batch_size`` only when not the default, so a default record
@@ -177,8 +251,53 @@ def pin(cfg: ConfirmConfig, items: Items) -> dict[str, Any]:
 Row = tuple[str, int, bool]  # output text, token count, hit the cap
 
 
-def _prompt_sha(prompt: str) -> str:
-    return hashlib.sha256(prompt.encode()).hexdigest()
+def _prompt_sha(prompt: str, image: dict[str, str] | None = None) -> str:
+    """Cache key of one item: sha256 of the prompt; with an image, of the prompt's
+    sha256 and the image's, so a text-only row never serves an image item. Text-only
+    keys are unchanged, so old checkpoints still load."""
+    sha = hashlib.sha256(prompt.encode()).hexdigest()
+    if image is None:
+        return sha
+    return hashlib.sha256(f"{sha}\nimage:{image['sha256']}".encode()).hexdigest()
+
+
+def _chunks(images: list[dict[str, str] | None], size: int) -> list[range]:
+    """Fixed chunks in file order: up to ``size`` text items, an image item alone."""
+    out: list[range] = []
+    start = 0
+    while start < len(images):
+        end = start + 1
+        while (
+            images[start] is None
+            and end < min(start + size, len(images))
+            and images[end] is None
+        ):
+            end += 1
+        out.append(range(start, end))
+        start = end
+    return out
+
+
+def _processor(backend: Any) -> Any:
+    """The model's ``AutoProcessor``, for image items only; loaded once per backend.
+
+    ValueError unless the model was built as image-text-to-text (as forward_pass
+    decides), so a text-only model fails before its first generation.
+    """
+    cached = getattr(backend, "_confirm_processor", None)
+    if cached is not None:
+        return cached
+    from astro_weights.mcp.forward import _auto_class, _import_hf
+
+    _, transformers = _import_hf()
+    auto = _auto_class(transformers, backend._model.config)
+    if auto is not transformers.AutoModelForImageTextToText:
+        raise ValueError("confirm.items has images but the model is not image-text")
+    proc = transformers.AutoProcessor.from_pretrained(
+        backend.model_dir, local_files_only=True
+    )
+    backend._confirm_processor = proc
+    return proc
 
 
 def _load_rows(path: Path, shas: list[str]) -> dict[int, Row]:
@@ -221,13 +340,17 @@ def _save_rows(path: Path, rows: list[dict[str, Any]]) -> None:
 def generator(
     backend: Any, max_new_tokens: int, run_dir: Path | None = None
 ) -> Executor:
-    """Executor ``{"arm", "prompts", "batch_size"?}`` on the forward model.
+    """Executor ``{"arm", "prompts", "batch_size"?, "images"?}`` on the forward model.
 
     Returns ``{"texts", "tokens", "hit_cap", "candidate"}``: per prompt the output,
     its token count and whether it hit ``max_new_tokens``. Greedy, chat template
     when the tokenizer has one. ``batch_size`` (default 1) > 1 left-pads that many
     prompts per call, as ``generate_records`` does. ``candidate`` is
-    ``candidate_id`` of the edits actually applied, or ``"base"``.
+    ``candidate_id`` of the edits actually applied, or ``"base"``. ``images`` (one
+    ``{"path", "sha256"}`` or None per prompt, as ``read_items`` makes them) gives an
+    item an image: it runs alone, from the model's processor (loaded once, on the
+    first image item) through ``_run_one``, and its checkpoint key covers the image
+    sha256.
 
     With ``run_dir``, each finished chunk of rows (index, prompt sha256, text,
     tokens, hit_cap) is appended to
@@ -238,11 +361,22 @@ def generator(
     """
 
     def run(params: dict[str, Any]) -> dict[str, Any]:
-        from astro_weights.runners.generate import _prompt_text, _run_batch, _run_one
+        from astro_weights.runners.generate import (
+            _image_text,
+            _load_image,
+            _prompt_text,
+            _run_batch,
+            _run_one,
+        )
 
         arm = params["arm"]
         size = int(params.get("batch_size", 1))
         prompts = list(params["prompts"])
+        images: list[dict[str, str] | None] = list(
+            params.get("images") or [None] * len(prompts)
+        )
+        if len(images) != len(prompts):
+            raise ValueError("images must be one per prompt")
         with backend._lock:  # one model, shared with forward_pass jobs
             backend._ensure()
             backend._sync(arm)
@@ -254,21 +388,33 @@ def generator(
             )
             if size > 1 and tok.pad_token_id is None:
                 raise ValueError("confirm.batch_size > 1 needs a pad token")
-            shas = [_prompt_sha(p) for p in prompts]
+            shas = [_prompt_sha(p, im) for p, im in zip(prompts, images, strict=True)]
             path = None
             done: dict[int, Row] = {}
             if run_dir is not None:
                 path = Path(run_dir) / KIND / f"{cand}-{size}-{max_new_tokens}.jsonl"
                 done = _load_rows(path, shas)
-            shown = [_prompt_text(tok, p, True) for p in prompts]
+            shown = [
+                ("", True) if im else _prompt_text(tok, p, True)
+                for p, im in zip(prompts, images, strict=True)
+            ]
+            proc = _processor(backend) if any(images) else None
             rows: dict[int, Row] = {}
-            for start in range(0, len(shown), size):
-                idx = range(start, min(start + size, len(shown)))
+            for idx in _chunks(images, size):
                 if all(i in done for i in idx):
                     rows.update((i, done[i]) for i in idx)
                     continue
-                chunk = shown[start : start + size]
-                if size == 1:
+                chunk = [shown[i] for i in idx]
+                if (image := images[idx.start]) is not None:  # alone
+                    text = _image_text(proc, prompts[idx.start], None)
+                    pic = _load_image({"item_id": "confirm", "image": image})
+                    got = [
+                        _run_one(
+                            model, tok, text, True, max_new_tokens, eos_ids,
+                            None, proc, pic,
+                        )
+                    ]  # fmt: skip
+                elif size == 1:
                     text, chat = chunk[0]
                     got = [_run_one(model, tok, text, chat, max_new_tokens, eos_ids)]
                 else:
@@ -286,7 +432,7 @@ def generator(
                         ],
                     )
                 rows.update(zip(idx, got, strict=True))
-        out = [rows[i] for i in range(len(shown))]
+        out = [rows[i] for i in range(len(prompts))]
         return {
             "texts": [r[0] for r in out],
             "tokens": [r[1] for r in out],
@@ -298,8 +444,17 @@ def generator(
 
 
 def check_grader(name: str) -> None:
-    """ValueError naming the extra when the grader cannot run here."""
-    if name == "math":
+    """ValueError naming the extra when the grader cannot run here.
+
+    ``suite:<name>`` is built through ``suite_grader`` now, so an unknown suite or
+    a missing extra stops the start, not the first query.
+    """
+    if name.startswith(SUITE):
+        try:
+            suite_grader(name[len(SUITE) :])
+        except Exception as exc:  # noqa: BLE001 - unknown name, missing extra
+            raise ValueError(f"confirm.grader {name}: {exc}") from None
+    elif name == "math":
         try:
             import math_verify  # noqa: F401
         except ImportError:
@@ -314,9 +469,9 @@ class _State:
     def __init__(self) -> None:
         self.queries = 0  # counted toward max_queries: not interrupted
         self.last = 0  # highest query number used; numbers are never reused
-        self.bar: int | None = None  # accuracy target: correct count of the best
+        self.bar: Score | None = None  # accuracy target: correct count of the best
         self.best: str | None = None  # candidate of the last pass
-        self.base: tuple[int, int] | None = None  # tokens target: correct, tokens
+        self.base: tuple[Score, int] | None = None  # tokens target: correct, tokens
         self.bar_tokens: int | None = None  # tokens target: total of the best
         self.base_caps: int | None = None  # cap hits of the base arm
 
@@ -335,6 +490,15 @@ def _interrupted(events: list[dict[str, Any]]) -> list[int]:
     ]
 
 
+def _score(value: Any) -> Score:
+    """A recorded score as written: an int stays an int, a float a float."""
+    return value if isinstance(value, float) else int(value)
+
+
+def _is_score(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
 def _restore(events: list[dict[str, Any]]) -> _State:
     """Queries made, bars and best candidate from earlier record events.
 
@@ -350,13 +514,13 @@ def _restore(events: list[dict[str, Any]]) -> _State:
             if isinstance(e.get("base_hit_cap"), int):
                 st.base_caps = e["base_hit_cap"]
             if "base_tokens" in e:  # tokens target
-                st.base = (int(e["base_correct"]), int(e["base_tokens"]))
+                st.base = (_score(e["base_correct"]), int(e["base_tokens"]))
                 st.bar_tokens = st.base[1]
             if st.bar is None:  # a crash before the first result: best is still base
-                st.bar = int(e["base_correct"])
+                st.bar = _score(e["base_correct"])
         if e["event"] != "confirm_result":
             continue
-        if isinstance(e.get("best"), int):
+        if _is_score(e.get("best")):
             st.bar = e["best"]
         if isinstance(e.get("best_candidate"), str):
             st.best = e["best_candidate"]
@@ -371,13 +535,21 @@ class Confirmer:
     def __init__(
         self,
         cfg: ConfirmConfig,
-        items: Items,
+        items: ItemsLike,
         generate: Executor,
         store: HandleStore,
         record: RunRecord,
     ) -> None:
-        self._prompts, self._golds, _ = items
-        self._grade = GRADERS[cfg.grader]
+        self._prompts, self._golds = items[0], items[1]
+        self._rows = items[3] if len(items) > 3 else None
+        self._suite: Callable[[Mapping[str, Any], str], float] | None = None
+        self._grade: Callable[[str, str], bool] = grade_exact
+        if cfg.grader.startswith(SUITE):
+            self._suite = suite_grader(cfg.grader[len(SUITE) :])
+            if self._rows is None:  # plain file: id and gold are all a grader gets
+                self._rows = [{"gold": g} for g in self._golds]
+        else:
+            self._grade = GRADERS[cfg.grader]
         self._cfg = cfg
         self._generate = generate
         self._store = store
@@ -429,15 +601,26 @@ class Confirmer:
 
     def _arm(self, arm: str) -> dict[str, Any]:
         params: dict[str, Any] = {"arm": arm, "prompts": list(self._prompts)}
+        images = [r.get("image") for r in self._rows or ()]
+        if any(images):
+            params["images"] = images
         if self._cfg.batch_size != 1:
             params["batch_size"] = self._cfg.batch_size
         out = self._generate(params)
         texts = out["texts"]
         if len(texts) != len(self._golds):
             raise ValueError("wrong number of outputs")
-        n = sum(
-            bool(self._grade(g, t)) for g, t in zip(self._golds, texts, strict=True)
-        )
+        if self._suite is not None:
+            scores = [
+                self._suite(r, t) for r, t in zip(self._rows or (), texts, strict=True)
+            ]
+            if not all(0 <= x <= 1 for x in scores):  # also False for nan
+                raise ValueError("suite grader score outside [0, 1]")
+            n: Score = round(math.fsum(scores), 9)
+        else:
+            n = sum(
+                bool(self._grade(g, t)) for g, t in zip(self._golds, texts, strict=True)
+            )
         return {**out, "correct": n, "candidate": str(out["candidate"])}
 
     @staticmethod
