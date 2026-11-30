@@ -261,16 +261,21 @@ jobs:
     needs: [changes, lint, test, test-hf, wheel-smoke, test-lowest, test-os, zizmor, dco]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      failed: ${{ steps.gate.outputs.failed }}
     steps:
-      - env:
+      - id: gate
+        env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
+          # failed = a job really failed. cancelled alone = hosted macOS arm64 never picked up (GitHub capacity, 15 min).
+          case " $RESULTS " in *" failure "*) echo "failed=true" >> "$GITHUB_OUTPUT" ;; esac
           for r in $RESULTS; do case "$r" in success|skipped) ;; *) echo "::error::a needed job ended $r"; exit 1 ;; esac; done
 
-  # Red main: open one issue (or comment on it), so red not unseen.
+  # Red main: open one issue (or comment on it), so red not unseen. Not for cancelled-only runs (runner capacity).
   main-red:
-    if: failure() && github.event_name == 'push'
+    if: failure() && github.event_name == 'push' && needs.ci-ok.outputs.failed == 'true'
     needs: ci-ok
     runs-on: ubuntu-latest
     timeout-minutes: 5
