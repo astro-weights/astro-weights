@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -10,9 +11,15 @@ import pytest
 from fake_endpoint import ok as _ok
 from fake_endpoint import serve, tool_reply
 
-from astro_weights.eval import TaskRecord, ToolCall, read_tasks
+from astro_weights.eval import TaskRecord, ToolCall, prompt_hash, read_tasks
 from astro_weights.runners import bfcl, endpoint
-from astro_weights.runners.bfcl import BfclTask, load_bfcl, run_bfcl, run_task
+from astro_weights.runners.bfcl import (
+    CATEGORIES,
+    BfclTask,
+    load_bfcl,
+    run_bfcl,
+    run_task,
+)
 from astro_weights.runners.endpoint import ChatReply
 
 FIXTURE = Path(__file__).parent / "data" / "bfcl"
@@ -76,11 +83,13 @@ class Script:
     def __init__(self, *replies: ChatReply) -> None:
         self.replies = list(replies)
         self.seen: list[list[dict[str, Any]]] = []
+        self.offered: list[list[str]] = []  # tool names shown at each call
 
     def __call__(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> ChatReply:
         self.seen.append(copy.deepcopy(messages))
+        self.offered.append([t["function"]["name"] for t in tools])
         return self.replies.pop(0)
 
 
@@ -354,7 +363,7 @@ def test_file_not_in_pins_is_refused(
 
 
 def test_pins_cover_the_checkout_layout() -> None:
-    assert len(bfcl.PINS) == 2 + 8 + 8 + 1
+    assert len(bfcl.PINS) == 2 * 4 + 8 + 8 + 1
     assert all(len(v) == 64 for v in bfcl.PINS.values())
     assert len(bfcl.BFCL_COMMIT) == 40
 
@@ -584,3 +593,200 @@ def test_context_overflow_ends_the_task_as_failed_and_the_run_goes_on(
     assert [r.task_id for r in records] == [t.task_id for t in ts]
     assert not any(r.passed for r in records)
     assert len(s.requests) == 2  # one request per task, no retry, no later turn
+
+
+# --- the other multi-turn categories --------------------------------------------------
+
+
+@pytest.fixture
+def cats(root: Path) -> dict[str, BfclTask]:
+    return {t.task_id: t for t in load_bfcl(root, categories=CATEGORIES)}
+
+
+def test_categories_load_in_order_with_bfcl_ids(cats: dict[str, BfclTask]) -> None:
+    assert list(cats) == [
+        "toy_0",
+        "toy_1",
+        "toy_2",
+        "multi_turn_miss_func_0",
+        "multi_turn_miss_param_0",
+        "multi_turn_long_context_0",
+    ]
+    assert [t.category for t in cats.values()] == [
+        *["multi_turn_base"] * 3,
+        "multi_turn_miss_func",
+        "multi_turn_miss_param",
+        "multi_turn_long_context",
+    ]
+    assert len({t.prompt_hash for t in cats.values()}) == 6
+
+
+def test_default_is_base_only(root: Path) -> None:
+    assert {t.category for t in load_bfcl(root)} == {"multi_turn_base"}
+
+
+@pytest.mark.parametrize(
+    ("cats_arg", "match"),
+    [
+        (("multi_turn_base", "multi_turn_nope"), "multi_turn_nope"),
+        (("multi_turn_base", "multi_turn_base"), "repeats"),
+    ],
+)
+def test_bad_categories_are_refused(
+    root: Path, cats_arg: tuple[str, ...], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        load_bfcl(root, categories=cats_arg)
+
+
+def test_miss_func_holds_a_tool_out_until_its_turn(cats: dict[str, BfclTask]) -> None:
+    t = cats["multi_turn_miss_func_0"]
+    assert [x["function"]["name"] for x in t.tools] == [
+        "post_tweet",
+        "list_tweets",
+        "delete_tweet",
+    ]
+    assert set(t.holdout) == {2}
+    assert [x["function"]["name"] for x in t.holdout[2]] == ["add"]
+    # BFCL puts its default prompt on the empty turn
+    assert t.turns[2] == bfcl._ADDITIONAL_FUNCTION_PROMPT
+    assert t.ground_truth[1] == ()
+    model = Script(
+        reply(("post_tweet", {"content": "hi"})),
+        done(),
+        done("I cannot add"),  # turn 1: no function for it, no call
+        reply(("add", {"a": 2, "b": 3})),
+        done(),
+    )
+    rec = run_task(t, model)
+    assert rec.passed
+    plain = ["post_tweet", "list_tweets", "delete_tweet"]
+    assert model.offered == [plain, plain, plain, [*plain, "add"], [*plain, "add"]]
+    assert model.seen[3][-1] == {
+        "role": "user",
+        "content": bfcl._ADDITIONAL_FUNCTION_PROMPT,
+    }
+
+
+def test_miss_func_call_before_the_tool_is_offered_still_runs(
+    cats: dict[str, BfclTask],
+) -> None:
+    # BFCL runs a call whatever was offered; the turn that adds `add` still needs a call
+    t = cats["multi_turn_miss_func_0"]
+    script = [
+        reply(("post_tweet", {"content": "hi"})),
+        done(),
+        reply(("add", {"a": 2, "b": 3})),
+        done(),
+        reply(("add", {"a": 2, "b": 3})),
+        done(),
+    ]
+    rec = run_task(t, Script(*script))
+    assert rec.passed  # BFCL does not score a call on an empty-truth turn
+    assert [x.text for x in rec.turns if x.role == "tool"][1] == '{"result": 5}'
+
+
+def test_miss_func_without_the_call_after_the_tool_arrives_fails(
+    cats: dict[str, BfclTask],
+) -> None:
+    t = cats["multi_turn_miss_func_0"]
+    model = Script(reply(("post_tweet", {"content": "hi"})), done(), done(), done())
+    assert not run_task(t, model).passed
+
+
+def test_excluded_function_is_ignored_as_in_bfcl(root: Path) -> None:
+    # `excluded_function` is data only at BFCL_COMMIT: every function is offered
+    t = load_bfcl(root, categories=["multi_turn_miss_func"])[0]
+    assert "delete_tweet" in [x["function"]["name"] for x in t.tools]
+
+
+def test_miss_param_empty_truth_turn(cats: dict[str, BfclTask]) -> None:
+    t = cats["multi_turn_miss_param_0"]
+    assert t.holdout == {}
+    assert t.ground_truth[0] == ()
+    follow = [done("which text?"), reply(("post_tweet", {"content": "hello"})), done()]
+    assert run_task(t, Script(*follow)).passed
+    # a call on the empty-truth turn that leaves the state alone is not scored
+    peek = [reply(("list_tweets", {})), done(), *follow[1:]]
+    assert run_task(t, Script(*peek)).passed
+    # a call that changes the state fails the later state check either way
+    post = [reply(("post_tweet", {"content": "x"})), done(), *follow[1:]]
+    assert not run_task(t, Script(*post)).passed
+    # and ignoring the turn that has ground truth fails
+    assert not run_task(t, Script(done(), done())).passed
+
+
+def test_long_context_flag_reaches_the_env(cats: dict[str, BfclTask]) -> None:
+    flags = {
+        t.category: bfcl._Env(t).instances["TwitterAPI"]._long_context
+        for t in cats.values()
+        if "TwitterAPI" in t.involved_classes
+    }
+    assert flags == {
+        "multi_turn_base": False,
+        "multi_turn_miss_func": False,
+        "multi_turn_miss_param": False,
+        "multi_turn_long_context": True,
+    }
+    t = cats["multi_turn_long_context_0"]
+    assert run_task(
+        t, Script(reply(("post_tweet", {"content": "hello"})), done())
+    ).passed
+
+
+def test_base_hash_ignores_the_new_fields(tasks: dict[str, BfclTask]) -> None:
+    # the hash of a base task is what it was before categories existed (resume files)
+    assert tasks["toy_2"].prompt_hash == prompt_hash(
+        json.dumps(
+            {
+                "turns": tasks["toy_2"].turns,
+                "tools": tasks["toy_2"].tools,
+                "config": tasks["toy_2"].initial_config,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda r: r[0]["question"][2].append({"role": "user"}), "has a user message"),
+        (lambda r: r[0]["question"].__setitem__(1, []), "not one user message"),
+        (lambda r: r[0].update(missed_function={"2": ["nope"]}), "has no doc"),
+        (lambda r: r[0].update(missed_function={"9": ["add"]}), "out of range"),
+    ],
+)
+def test_malformed_miss_func_is_refused(root: Path, edit: Any, match: str) -> None:
+    _rewrite(root, f"{DATA}/BFCL_v4_multi_turn_miss_func.json", edit)
+    with pytest.raises(ValueError, match=match):
+        load_bfcl(root, categories=["multi_turn_miss_func"], verify=False)
+
+
+def test_empty_turn_without_missed_function_is_refused(root: Path) -> None:
+    _rewrite(
+        root,
+        f"{DATA}/BFCL_v4_multi_turn_miss_param.json",
+        lambda r: r[0]["question"].__setitem__(0, []),
+    )
+    with pytest.raises(ValueError, match="not one user message"):
+        load_bfcl(root, categories=["multi_turn_miss_param"], verify=False)
+
+
+@pytest.mark.skipif(
+    "AW_BFCL_ROOT" not in os.environ, reason="AW_BFCL_ROOT names no BFCL checkout"
+)
+def test_real_checkout_categories_and_pins() -> None:
+    real = Path(os.environ["AW_BFCL_ROOT"]).expanduser()
+    for rel, want in bfcl.PINS.items():
+        assert hashlib.sha256((real / rel).read_bytes()).hexdigest() == want, rel
+    for cat in CATEGORIES:
+        rel = f"{DATA}/BFCL_v4_{cat}.json"
+        rows = [json.loads(x) for x in (real / rel).read_text().splitlines() if x]
+        got = load_bfcl(real, categories=[cat])
+        assert [t.task_id for t in got] == [r["id"] for r in rows]
+        assert len(got) == 200
+        assert {t.category for t in got} == {cat}
+        held = sum(len(r.get("missed_function", {})) for r in rows)
+        assert sum(len(t.holdout) for t in got) == held == (200 if "func" in cat else 0)
+        bfcl._check_envs(got)

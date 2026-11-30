@@ -13,12 +13,14 @@ class TwitterAPI:
         self.tweets: list[str] = []
         self.username = "nobody"
         self._ticks = 0
+        self._long_context = False
 
     def _load_scenario(
         self, scenario: dict[str, Any], long_context: bool = False
     ) -> None:
         self.tweets = list(scenario.get("tweets", []))
         self.username = scenario.get("username", "nobody")
+        self._long_context = long_context
 
     def post_tweet(self, content: str) -> dict[str, int]:
         """Post a tweet."""
