@@ -106,13 +106,18 @@ class ConfirmLimit(Exception):
     """``confirm.max_queries`` queries were already made."""
 
 
+def _exact(x: Score) -> Fraction:
+    """A score as its decimal text (floats rounded to 9 places), like the margin."""
+    return Fraction(x) if isinstance(x, int) else Fraction(str(round(x, 9)))
+
+
 def passes(correct: Score, bar: Score, n: int, margin: float) -> bool:
     """True iff ``correct`` beats ``bar`` by more than ``margin * n`` items.
 
     Exact: the margin is read as its decimal text, so 0.29 * 100 is 29, a tie.
-    Scores (ints, or floats from suite graders) compare exactly as given.
+    Scores are read as decimals too (12.3 - 12 is 0.3, a tie at margin 0.003, n 100).
     """
-    return Fraction(correct) - Fraction(bar) > Fraction(str(margin)) * n
+    return _exact(correct) - _exact(bar) > Fraction(str(margin)) * n
 
 
 def passes_tokens(
@@ -127,7 +132,7 @@ def passes_tokens(
 
     The margin is exact as in ``passes``: at n 100, margin 0.02, 2 items down holds.
     """
-    drop = Fraction(correct) - Fraction(base_correct)
+    drop = _exact(correct) - _exact(base_correct)
     return tokens < bar_tokens and drop >= -Fraction(str(margin)) * n
 
 
@@ -274,13 +279,25 @@ def _chunks(images: list[dict[str, str] | None], size: int) -> list[range]:
 
 
 def _processor(backend: Any) -> Any:
-    """The model's ``AutoProcessor``, for image items only."""
-    from astro_weights.mcp.forward import _import_hf
+    """The model's ``AutoProcessor``, for image items only; loaded once per backend.
+
+    ValueError unless the model was built as image-text-to-text (as forward_pass
+    decides), so a text-only model fails before its first generation.
+    """
+    cached = getattr(backend, "_confirm_processor", None)
+    if cached is not None:
+        return cached
+    from astro_weights.mcp.forward import _auto_class, _import_hf
 
     _, transformers = _import_hf()
-    return transformers.AutoProcessor.from_pretrained(
+    auto = _auto_class(transformers, backend._model.config)
+    if auto is not transformers.AutoModelForImageTextToText:
+        raise ValueError("confirm.items has images but the model is not image-text")
+    proc = transformers.AutoProcessor.from_pretrained(
         backend.model_dir, local_files_only=True
     )
+    backend._confirm_processor = proc
+    return proc
 
 
 def _load_rows(path: Path, shas: list[str]) -> dict[int, Row]:

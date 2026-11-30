@@ -154,8 +154,12 @@ def test_fractional_scores_compare_exactly() -> None:
     assert passes(1.5, 1.0, 2, 0.2)  # 0.5 > 0.4
     assert not passes(1.4, 1.0, 2, 0.2)  # a tie fails
     assert not passes(1.0, 1.0, 2, 0.0)
+    assert not passes(12.3, 12, 100, 0.003)  # decimal tie, not binary noise
+    assert passes(12.31, 12, 100, 0.003)
     assert confirm.passes_tokens(0.8, 9, 1.0, 10, 2, 0.1)  # -0.2 >= -0.2: holds
     assert not confirm.passes_tokens(0.79, 9, 1.0, 10, 2, 0.1)
+    assert confirm.passes_tokens(11.7, 9, 12, 10, 100, 0.003)  # -0.3 floor holds
+    assert not confirm.passes_tokens(11.69, 9, 12, 10, 100, 0.003)
 
 
 def run_query(tmp: Path, cfg: ConfirmConfig, items: Any, gen: Any) -> dict[str, Any]:
@@ -344,3 +348,33 @@ def test_text_checkpoint_key_is_unchanged() -> None:
     assert confirm._prompt_sha(p) == hashlib.sha256(p.encode()).hexdigest()
     assert confirm._prompt_sha(p, img(PNG)) != confirm._prompt_sha(p)
     assert confirm._prompt_sha(p, img(PNG)) != confirm._prompt_sha(p, img(b"x"))
+
+
+def test_processor_is_cached_and_needs_an_image_text_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("transformers")
+    from importlib import import_module
+
+    from astro_weights.mcp import forward
+
+    transformers: Any = import_module("transformers")
+    loads: list[Path] = []
+
+    def load(path: Path, **kw: Any) -> str:
+        loads.append(path)
+        return "proc"
+
+    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", load)
+    text = SimpleNamespace(model_dir=Path("m"), _model=SimpleNamespace(config=None))
+    monkeypatch.setattr(forward, "_auto_class", lambda tf, cfg: tf.AutoModelForCausalLM)
+    with pytest.raises(ValueError, match="not image-text"):
+        confirm._processor(text)
+    assert loads == []  # refused before loading anything
+    vision = SimpleNamespace(model_dir=Path("m"), _model=SimpleNamespace(config=None))
+    monkeypatch.setattr(
+        forward, "_auto_class", lambda tf, cfg: tf.AutoModelForImageTextToText
+    )
+    assert confirm._processor(vision) == "proc"
+    assert confirm._processor(vision) == "proc"
+    assert loads == [Path("m")]  # cached on the backend
