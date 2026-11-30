@@ -14,9 +14,21 @@ This page is built from the docstrings on every docs build.
 
 ::: astro_weights.runners.endpoint
 
+::: astro_weights.runners.suites_run
+
+::: astro_weights.runners.bfcl
+
+::: astro_weights.runners.guards
+
+::: astro_weights.runners.scripted_arm
+
 ::: astro_weights.directions
 
 ::: astro_weights.eval
+
+::: astro_weights.eval.splits
+
+::: astro_weights.eval.seal
 
 ## Suites
 
@@ -63,6 +75,10 @@ New in 0.2. Server modules need the `mcp` extra. Tools, `run.json` and result ke
 ::: astro_weights.mcp.edit_store
 
 ::: astro_weights.mcp.forward
+
+::: astro_weights.mcp.confirm
+
+::: astro_weights.mcp.run
 
 ::: astro_weights.mcp.editors.scripted
 

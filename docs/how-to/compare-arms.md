@@ -33,10 +33,12 @@ print(format_report(result))
 Output:
 
 ```text
-n=8 items  base=0.6250  edit=0.7500
-score diff=+0.1250  SE=0.1250  95% CI [-0.1200, +0.3700]; not significant; smallest detectable difference at this n is 0.3500
-McNemar exact p=1  (base-only right=0, edit-only right=1)
-tokens: base=300.0  edit=250.0  diff=-50.0 (-16.7%)  bootstrap 95% CI [-50.0, -50.0]
+n=8 items  K=1  base=0.6250  edit=0.7500
+score diff=+0.1250  SE=0.1250  95% CI [-0.1027, +0.3460] (newcombe)  corr=0.745  MDE=0.3500; not significant; smallest detectable difference at this n is 0.3500
+score diff bootstrap 95% CI [+0.0000, +0.3750]  MDE=0.3500
+Wilson 95% CI: base [0.3057, 0.8632]  edit [0.4093, 0.9285]; Newcombe 95% CI of diff [-0.1027, +0.3460]  MDE=0.3500
+McNemar exact p=1  (base-only right=0, edit-only right=1)  MDE=0.3500
+tokens: base=300.0  edit=250.0  diff=-50.0 (-16.7%)  bootstrap 95% CI [-50.0, -50.0]  MDE=0.0
 cap-hit rate: base=0.000  edit=0.000
 WARNING: only 8 items (<100); intervals are unreliable
 ```
@@ -45,8 +47,11 @@ WARNING: only 8 items (<100); intervals are unreliable
 
 - `pair` joins the arms on `(item_id, seed)`. It raises `ValueError` when the keys differ, a key repeats within an arm, or `prompt_hash` differs between the arms.
 - Scores and token counts are first averaged over seeds for each item; every statistic then runs over items.
-- The score difference gets a paired SE and a 95% CI of `diff ± 1.96 * SE`.
-- The exact McNemar p-value is computed only when every per-item score is 0 or 1; otherwise `mcnemar_p` is `None`.
+- The score difference gets a paired SE and a 95% CI of `diff ± 1.96 * SE` (`ci95_method` `normal`). Exception: binary scores on fewer than 100 independent items with one seed per item (`K=1`) get Newcombe's interval (`newcombe`). `ci95_normal` always holds the `diff ± 1.96 * SE` value. The report names the method after the CI.
+- `score_ci95_boot` is a percentile bootstrap CI of the score difference. It resamples items, or whole clusters when `cluster_id` is set.
+- Binary scores on independent items also get a Wilson CI per arm and Newcombe's CI of the difference (the `Wilson 95% CI` line). Use them rather than `ci95` when `small_n`.
+- `corr` is the correlation of the two arms' per-item scores. It is NaN when an arm's scores are all equal.
+- The exact McNemar p-value is computed only when every per-item score is 0 or 1; otherwise `mcnemar_p` is `None`. McNemar is for `K=1` only: with more seeds per item, binary scores get `sign_test_p`, the exact binomial test on the items whose mean score differs.
 - The token difference gets a bootstrap 95% CI, with `n_boot=10000` resamples and `seed=0` by default.
 - `small_n` is `True` under 100 items, and `format_report` then adds a warning line.
 - Minimum detectable effect: `score_mde = (1.96 + 0.84) * se` and `tokens_mde = (1.96 + 0.84) * tokens_se` (a 5% two-sided test at 80% power). When the 95% CI contains 0, the report line ends with `not significant; smallest detectable difference at this n is ...`.
@@ -98,10 +103,11 @@ Output:
 
 ```text
 4
-n=8 items in 4 clusters  base=0.6250  edit=0.7500
-score diff=+0.1250  SE=0.1250  95% CI [-0.1200, +0.3700]; not significant; smallest detectable difference at this n is 0.3500
-McNemar exact p=1  (base-only right=0, edit-only right=1); ignores clustering
-tokens: base=300.0  edit=250.0  diff=-50.0 (-16.7%)  bootstrap 95% CI [-50.0, -50.0]
+n=8 items in 4 clusters  K=1  base=0.6250  edit=0.7500
+score diff=+0.1250  SE=0.1250  95% CI [-0.1200, +0.3700] (normal)  corr=0.745  MDE=0.3500; not significant; smallest detectable difference at this n is 0.3500
+score diff bootstrap 95% CI [+0.0000, +0.3750]  MDE=0.3500
+McNemar exact p=1  (base-only right=0, edit-only right=1); ignores clustering  MDE=0.3500
+tokens: base=300.0  edit=250.0  diff=-50.0 (-16.7%)  bootstrap 95% CI [-50.0, -50.0]  MDE=0.0
 cap-hit rate: base=0.000  edit=0.000
 WARNING: only 4 clusters (<100); intervals are unreliable
 ```
@@ -142,6 +148,38 @@ WARNING: cap-hit censoring
 ```
 
 To avoid the warning, pick `max_new_tokens` from a short pilot of the base arm: raise it until almost no output hits the cap, then run both arms with that value. Arms should also use the same decoding; see [Run an eval end to end](run-eval.md#greedy-or-sampled).
+
+## More than two arms
+
+`compare_arms(base, arms)` runs `compare(base, arm)` for each named arm: an edit, random controls, a prompt arm, a scripted arm. Every arm must hold the same items and seeds as base, else `ValueError`. `kinds` maps arm name to `edit`, `control`, `prompt` or `scripted`; arms it omits are `edit`. `n_boot`, `seed` and `strata` go to `compare` unchanged. This continues the example above:
+
+```python
+from astro_weights.eval import compare_arms, format_arms
+
+# one random control arm: same score as base, 2 tokens shorter per item
+control = [
+    record(k, "ctrl-0", 1.0 if i < 5 else 0.0, 298) for i, k in enumerate(prompts)
+]
+arms = compare_arms(
+    base, {"edit": edit, "ctrl-0": control}, kinds={"ctrl-0": "control"}
+)
+print(arms.n_arms, list(arms.controls()))
+print(format_arms(arms, full_controls=True))
+```
+
+Output:
+
+```text
+2 ['ctrl-0']
+arm     kind     n  diff     95% CI              method    MDE     tokens diff
+edit    edit     8  +0.1250  [-0.1027, +0.3460]  newcombe  0.3500  -50.0
+ctrl-0  control  8  +0.0000  [-0.0811, +0.0811]  newcombe  0.0000  -2.0
+controls: n=1  diff min=+0.0000  median=+0.0000  max=+0.0000  MDE min=0.0000  median=0.0000  max=0.0000
+```
+
+- `format_arms` prints one row per arm, with the MDE on every row. Controls are summarised below the table (count, then min, median and max of their diffs and MDEs). Without `full_controls=True` controls get no row of their own.
+- `arms.results[name]` is the `PairedResult` of that arm. `arms_dict(arms)` is the JSON-ready form of the same rows.
+- `astro-weights gate` prints this table for the confirm and test splits; see [Run the 0.3 gate end to end](run-gate.md).
 
 ## Store records
 
