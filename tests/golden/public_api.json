@@ -84,7 +84,7 @@
   "is_loop": "(output: str) -> bool",
   "last_boxed": "(s: str) -> str | None",
   "load_floor": "(directory: str | pathlib.Path, config_hash: str) -> astro_weights.eval.floor.FloorResult | None",
-  "load_suite": "(name: str, path: str | os.PathLike[str] | None = None, *, cache_dir: str | os.PathLike[str] | None = None, verify: bool = True) -> astro_weights.eval.suites.SuiteData",
+  "load_suite": "(name: str, path: str | os.PathLike[str] | None = None, *, cache_dir: str | os.PathLike[str] | None = None, verify: bool = True, n: int | None = None, seed: int = 0) -> astro_weights.eval.suites.SuiteData",
   "min_controls": "(q: float) -> int",
   "pair": "(base: collections.abc.Sequence[astro_weights.eval.records.Record], edit: collections.abc.Sequence[astro_weights.eval.records.Record]) -> list[tuple[astro_weights.eval.records.Record, astro_weights.eval.records.Record]]",
   "prompt_hash": "(text: str) -> str",

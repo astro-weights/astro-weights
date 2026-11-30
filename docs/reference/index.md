@@ -18,6 +18,30 @@ This page is built from the docstrings on every docs build.
 
 ::: astro_weights.eval
 
+## Suites
+
+`eval.load_suite` reads regression suites at a pinned revision and sha256 (`eval.PINS`, `eval.suites.MORE_PINS`). No dataset bytes ship with the package or sit in the repository: files are fetched on first use into the cache (`$XDG_CACHE_HOME/astro-weights/suites`) and hash-checked. Parquet suites need the `eval` extra.
+
+| Suite | Source (licence) | Items | Grader |
+|---|---|---|---|
+| `gsm8k`, `ifeval`, `mmlu_pro` | as before | all rows | `math_verify`, IFEval strict, choice letter |
+| `chartnet_csv` | [ChartNet](https://huggingface.co/datasets/ibm-granite/ChartNet) @ `ee4f3ce8`, shard `core_permissive/core_permissive_000.parquet` (cdla-permissive-2.0) | seeded sample of `n` charts; prompt `<chart2csv>`; gold is the reference CSV | CSV TEDS |
+| `chartnet_summary` | same shard | same sample; prompt `<chart2summary>`; items also carry the reference `summary` | none yet (`suite_grader` raises) |
+| `varex` | [VAREX](https://huggingface.co/datasets/ibm-research/VAREX) @ `2dfc3386`, four `data/benchmark-*.parquet` parts and `field_exclusions.json` (cdla-permissive-2.0) | the 200 DPI page image and the card's key-value prompt with the document's JSON schema; documents with no scored field are left out | normalized exact match per field |
+
+The ChartNet pin is one shard of the `core_permissive` config and nothing else; no other config or file of the dataset can be loaded. The sample of `n` items is ordered by `sha256("<seed>:<id>")`, so it does not depend on row order and a smaller `n` is a prefix of a larger one. `run_suites` passes its `limit` as `n` (the seed stays 0): both arms of a comparison must use the same `limit` (the header records it; `suite_source` ends in `#n=<n>,seed=<seed>`). Images are written once into `<cache>/images/<sha256>.<ext>` and each item's `image` is `{"path", "sha256"}`, so the endpoint and HF runners send them as for any image item; an `HFBackend` needs `processor`.
+
+**Metrics.**
+
+- CSV TEDS follows Zhong et al. 2020 ([arXiv:1911.10683](https://arxiv.org/abs/1911.10683)): `1 - tree edit distance / max(node counts)`, costs and normalisation as in `src/metric.py` of [ibm-aur-nlp/PubTabNet](https://github.com/ibm-aur-nlp/PubTabNet) at `8ffde90` (insert and delete 1; a `td` rename is the normalized Levenshtein of the cell text; a different tag costs 1). The Granite Vision 5.0 card names TEDS for Chart2CSV but gives no CSV to table rule, so a CSV row is one `tr`, a cell one `td` (stripped, blank lines skipped, no header row). A CSV with no cell scores 0. Scores are not comparable with the card's numbers, which use ChartNet's human-verified test set and an unpublished conversion.
+- VAREX is the field-level normalized exact match of [udibarzi/varex-bench](https://github.com/udibarzi/varex-bench) `evaluation/score.py` at `3cce9c1` (`norm_full`, `flatten`, `align_arrays`, the exclusions, the per-document loop of `score_model_mode`). A document's score is the share of its scored fields answered right; pool documents as `sum(score * n_fields) / sum(n_fields)` for the reference's overall number. An answer that is not a JSON object scores 0 (a Markdown code fence around it is removed). Array alignment uses a stdlib Hungarian algorithm instead of scipy and can pick another optimal assignment on exact ties. The ANLS columns are not computed.
+
+::: astro_weights.eval.suites
+
+::: astro_weights.eval.teds
+
+::: astro_weights.eval.varex
+
 ## Agent over MCP
 
 New in 0.2. Server modules need the `mcp` extra. Tools, `run.json` and result keys: [MCP server](mcp-server.md).
