@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from astro_weights.eval.csv_recall import csv_recall, gold_cells
 from astro_weights.eval.grade import answer_part, grade_choice, grade_math
 from astro_weights.eval.images import _mime
 from astro_weights.eval.teds import teds_csv
@@ -358,6 +359,8 @@ def _chartnet(
             "library": row["library"],
         }
         if name == "chartnet_summary":
+            if gold_cells(row["csv"]) == ([], []):
+                continue  # nothing for csv_recall to score
             item["summary"] = row["summary"]
         items.append(item)
     return items
@@ -461,8 +464,9 @@ def load_suite(
       Only shard 000 of the ChartNet `core_permissive` config is ever read. The
       items are the first `n` rows by sha256 of `<seed>:<id>` (`n` is required,
       at most the shard's rows), so a sample is stable and the same however the
-      rows are ordered. chartnet_csv is graded by `teds_csv` (own CSV to table rule, not comparable with the card's TEDS); chartnet_summary has
-      no grader yet.
+      rows are ordered. chartnet_csv is graded by `teds_csv` (own CSV to table rule, not comparable with the card's TEDS); chartnet_summary by
+      `csv_recall`, and its sample leaves out charts whose gold CSV has no cell, so it
+      can hold fewer than n items.
     - varex: the Granite Vision 5.0 key-value prompt with the document's JSON
       schema (`varex.varex_prompt`) and the 200 DPI page image. Gold is the
       ground-truth JSON text; items also carry `split`, `excluded` (field paths
@@ -523,8 +527,10 @@ def suite_grader(name: str) -> Callable[[Mapping[str, Any], str], float]:
     instruction is followed), chartnet_csv `teds_csv` of the answer's CSV against
     the gold CSV (`teds_csv`; a Markdown code fence around the CSV is removed) and
     varex the share of the document's scored fields answered right
-    (`varex.grade_varex`; the fence is removed too). chartnet_summary has no
-    grader yet. Text before the last `</think>` is ignored.
+    (`varex.grade_varex`; the fence is removed too) and chartnet_summary
+    `csv_recall`, the share of the gold CSV's labels and numbers the summary
+    mentions (a proxy, not a summary-quality score). Text before the last
+    `</think>` is ignored.
     """
     if name == "gsm8k":
 
@@ -551,9 +557,11 @@ def suite_grader(name: str) -> Callable[[Mapping[str, Any], str], float]:
 
         return chartnet_csv
     if name == "chartnet_summary":
-        raise ValueError(
-            "chartnet_summary has no grader yet: its items are for generation only"
-        )
+
+        def chartnet_summary(item: Mapping[str, Any], answer: str) -> float:
+            return csv_recall(_unfence(answer_part(answer)), item["gold"])
+
+        return chartnet_summary
     if name == "varex":
 
         def varex(item: Mapping[str, Any], answer: str) -> float:

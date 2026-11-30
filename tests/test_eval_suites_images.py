@@ -237,8 +237,23 @@ def test_chartnet_end_to_end_perfect_answer(tmp_path: Path) -> None:
         )
         assert grade(item, "") == 0.0
         assert 0.0 < grade(item, "k,v\nq,q\nz,z") < 1.0
-    with pytest.raises(ValueError, match="no grader yet"):
-        suite_grader("chartnet_summary")
+    summ = load_suite("chartnet_summary", f, verify=False, cache_dir=tmp_path, n=3)
+    grade = suite_grader("chartnet_summary")
+    for item in summ.items:
+        assert grade(item, item["gold"].replace(",", " ")) == 1.0  # every cell said
+        assert grade(item, "") == 0.0
+
+
+def test_chartnet_summary_leaves_out_charts_with_no_cell(tmp_path: Path) -> None:
+    f = _chartnet(tmp_path / SHARD, IDS)
+    pa, pq = _arrow()
+    t = pq.read_table(f).to_pydict()
+    t["csv"][IDS.index(_expected_order(IDS, 0)[0])] = ",\n,"
+    pq.write_table(pa.table(t), f)
+    n = len(IDS)
+    kw: dict[str, Any] = {"verify": False, "cache_dir": tmp_path / "c", "n": n}
+    assert len(load_suite("chartnet_csv", f, **kw).items) == n
+    assert len(load_suite("chartnet_summary", f, **kw).items) == n - 1
 
 
 # --- VAREX --------------------------------------------------------------------
@@ -399,12 +414,6 @@ def test_run_suites_passes_limit_as_sample_and_sends_the_image(
             ["chartnet_csv"], "b2", tmp_path / "out",
             backend=HttpBackend("http://127.0.0.1:1", "m"), max_new_tokens=8,
             suite_paths={"chartnet_csv": f}, cache_dir=tmp_path / "c",
-        )  # fmt: skip
-    with pytest.raises(ValueError, match="no grader yet"):  # before any request
-        run_suites(
-            ["gsm8k", "chartnet_summary"], "b3", tmp_path / "out",
-            backend=HttpBackend("http://127.0.0.1:1", "m"), max_new_tokens=8, limit=1,
-            suite_paths={"chartnet_summary": f}, cache_dir=tmp_path / "c",
         )  # fmt: skip
 
 
