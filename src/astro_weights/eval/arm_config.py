@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from astro_weights.eval.images import read_image, resolve_image
 from astro_weights.eval.splits import SPLITS, SplitManifest
 
 __all__ = [
@@ -331,7 +332,9 @@ def load_arm_config(path: str | Path) -> ArmConfig:
 def load_items(cfg: ArmConfig) -> tuple[list[dict[str, Any]], int]:
     """The items of an `http` arm and its `k`.
 
-    `items` is JSONL of `{"item_id", "prompt", "gold"}`. With `manifest` and `split`
+    `items` is JSONL of `{"item_id", "prompt", "gold"}` and, optionally, `"image":
+    {"path", "sha256"}` (path relative to the items file's directory); the image is
+    read and hash-checked here, so a bad pin fails before any request. With `manifest` and `split`
     only that split's ids are kept, in file order, and every id the split lists must
     be there. `k` is `cfg.k`; for `split = "test"` it must equal the manifest's `k`
     (left at 1 it becomes that `k`). ValueError when the file or the manifest
@@ -346,11 +349,17 @@ def load_items(cfg: ArmConfig) -> tuple[list[dict[str, Any]], int]:
                 continue
             try:
                 obj = json.loads(line)
-                items.append({k: obj[k] for k in ("item_id", "prompt", "gold")})
+                item = {k: obj[k] for k in ("item_id", "prompt", "gold")}
             except (json.JSONDecodeError, KeyError, TypeError):
                 raise ValueError(
                     f"{cfg.items}:{num}: not a JSON object with item_id, prompt, gold"
                 ) from None
+            if (image := obj.get("image")) is not None:
+                item["image"] = resolve_image(
+                    str(item["item_id"]), image, cfg.items.parent
+                )
+                read_image(str(item["item_id"]), item["image"])
+            items.append(item)
     k = cfg.k
     if cfg.manifest is not None and cfg.split is not None:
         manifest = SplitManifest.load(cfg.manifest)

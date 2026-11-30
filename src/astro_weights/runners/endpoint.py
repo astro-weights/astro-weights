@@ -27,6 +27,7 @@ from astro_weights.eval.header import (
     system_header,
     write_header,
 )
+from astro_weights.eval.images import data_uri, read_image
 from astro_weights.eval.records import _repair_tail, _split_tail
 from astro_weights.runners.header_guard import kept_header
 
@@ -262,6 +263,18 @@ def _body(
     return body
 
 
+def _content_of(item: Mapping[str, Any], send: bool) -> Any:
+    """The user content: the prompt string, or image part then text part."""
+    image = item.get("image")
+    if image is None:
+        return item["prompt"]
+    url = data_uri(str(item["item_id"]), image) if send else f"sha256:{image['sha256']}"
+    return [
+        {"type": "image_url", "image_url": {"url": url}},
+        {"type": "text", "text": item["prompt"]},
+    ]
+
+
 def _validate(items: Sequence[Mapping[str, Any]]) -> None:
     seen: set[str] = set()
     for item in items:
@@ -438,6 +451,11 @@ def generate_records_http(
     (provenance) counts the retries and the items that ran out of attempts, added
     up across resumes.
 
+    An item may carry `"image": {"path", "sha256"}` (as `load_items` returns it, path
+    absolute). It is sent as an `image_url` data URI part before the text part; the
+    hash is checked again on every read. `prompt_hash` covers the image by its
+    sha256. Items without an image send a plain string, as before.
+
     `system` is sent as the first message, role "system" (an empty string is
     refused). `prompt_hash` still hashes the user message alone, so an arm run with
     a system prompt pairs with one run without. It is checked against the header's
@@ -464,8 +482,12 @@ def generate_records_http(
     }
     if header is not None:
         _check_call(header, call, "header")
+    for item in items:  # a bad pin fails before the first request
+        if (image := item.get("image")) is not None:
+            read_image(str(item["item_id"]), image)
+    # The hash sees an image by its sha256, not its bytes; text items hash as before.
     messages = {
-        str(item["item_id"]): [{"role": "user", "content": item["prompt"]}]
+        str(item["item_id"]): [{"role": "user", "content": _content_of(item, False)}]
         for item in items
     }
     hashes = {
@@ -488,6 +510,8 @@ def generate_records_http(
     def fetch(item: Mapping[str, Any]) -> tuple[str, int, bool]:
         item_id = str(item["item_id"])
         sent = messages[item_id]
+        if item.get("image") is not None:  # bytes read, and hash checked, now
+            sent = [{"role": "user", "content": _content_of(item, True)}]
         if system is not None:
             sent = [{"role": "system", "content": system}, *sent]
         body = _body(model, sent, max_new_tokens, seed, extra_body)

@@ -794,3 +794,29 @@ def test_suites_kind_model_id_lets_base_and_lora_arms_compare(
 
     assert ids("suites-1") == ["gemma", "gemma"]
     assert ids("suites-0") == ["base", "edit"]  # without it: the served name
+
+
+def test_gen_sends_image_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An `image` key in the items file reaches the server as image + text parts."""
+    img = Path(__file__).parent / "data" / "images" / "red.png"
+    pin = {"path": str(img), "sha256": hashlib.sha256(img.read_bytes()).hexdigest()}
+    rows = [
+        {"item_id": "t", "prompt": "q", "gold": "a"},
+        {"item_id": "i", "prompt": "see", "gold": "a", "image": pin},
+    ]
+    with serve(lambda _b: ok("a")) as (url, state):
+        cfg = _http_cfg(tmp_path, url)
+        (tmp_path / "items.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows)
+        )
+        assert gen(cfg, capsys=capsys)[0] == 0
+    sent = {
+        r["body"]["messages"][-1]["content"][1]["text"]
+        if isinstance(r["body"]["messages"][-1]["content"], list)
+        else r["body"]["messages"][-1]["content"]
+        for r in state.requests
+        if "body" in r
+    }
+    assert {"q", "see"} <= sent
