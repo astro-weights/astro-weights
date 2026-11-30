@@ -219,6 +219,7 @@ screens = "screens.json"
 run_record = "record.jsonl"
 manifest = "splits.json"
 boot = 300
+max_cap_hit = 1.0
 
 [confirm]
 base = "confirm/base.jsonl"

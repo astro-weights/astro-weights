@@ -247,8 +247,9 @@ def load_gate_config(path: str | Path) -> GateConfig:
                 "confirm",
                 "test",
                 "suites",
+                "max_cap_hit",
             ),
-            ("arms", "footprint", "boot", "seed", "arm_keys", "max_cap_hit"),
+            ("arms", "footprint", "boot", "seed", "arm_keys"),
         )
         arms_t = _table(t.get("arms", {}), "arms", (), REPORT_ARMS)
         foot_t = t.get("footprint", {})
@@ -256,11 +257,9 @@ def load_gate_config(path: str | Path) -> GateConfig:
         keys = t.get("arm_keys", [])
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
             raise ValueError("arm_keys: must be a list of strings")
-        cap = None
-        if "max_cap_hit" in t:
-            cap = _num(t, "max_cap_hit", "GATE.toml")
-            if not 0 <= cap <= 1:
-                raise ValueError("GATE.toml.max_cap_hit: must lie in [0, 1]")
+        cap = _num(t, "max_cap_hit", "GATE.toml")
+        if not 0 <= cap <= 1:
+            raise ValueError("GATE.toml.max_cap_hit: must lie in [0, 1]")
         return GateConfig(
             margin=_num(t, "margin", "GATE.toml"),
             margin_source=_str(t, "margin_source", "GATE.toml"),
