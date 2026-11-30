@@ -6,7 +6,7 @@ implementation is restored even when the forward pass raises.
 
 import re
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -59,11 +59,14 @@ def _check(
     want: Collection[str],
     layers: Sequence[int],
     last_tokens: int,
+    extra: Sequence[Mapping[str, Any]] | None = None,
 ) -> None:
     if last_tokens < 1:
         raise ValueError(f"last_tokens must be at least 1, got {last_tokens}")
     if not input_ids or any(len(t) == 0 for t in input_ids):
         raise ValueError("input_ids must hold at least one non-empty text")
+    if extra is not None and len(extra) != len(input_ids):
+        raise ValueError(f"extra has {len(extra)} entries for {len(input_ids)} texts")
     unknown = sorted(set(want) - set(_WANTS))
     if unknown:
         raise ValueError(f"unknown want {unknown}; choose from {list(_WANTS)}")
@@ -130,6 +133,7 @@ def capture(
     want: Collection[Want],
     layers: Sequence[int] = (),
     last_tokens: int = 36,
+    extra: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, np.ndarray]:
     """Run each text through `model` and return what `want` asks for.
 
@@ -141,8 +145,14 @@ def capture(
     `[n, last, 5]` and `logprobs_target` float32 `[n, last]`, aligned to the
     start; positions a short text lacks hold -1 or NaN, and so does the final
     position's target (it has no next token).
+
+    `extra[i]` holds more keyword arguments for the forward pass of text `i`
+    (an image-text model's `pixel_values` and the like; tensors are moved to the
+    model's device). `input_ids[i]` must then be the full sequence the processor
+    built, image tokens included, and every position above counts into that
+    sequence. `extra=None` is a plain text run.
     """
-    _check(model, input_ids, want, layers, last_tokens)
+    _check(model, input_ids, want, layers, last_tokens, extra)
     wanted: set[str] = set(want)
     blocks: list[Any] = _layers(model)
     last = last_tokens
@@ -168,7 +178,13 @@ def capture(
                 cur["i"] = i
                 ids = torch.tensor([list(text)], dtype=torch.long, device=device)
                 keep = last if "logprobs" in wanted else 1
-                logits = model(input_ids=ids, use_cache=False, logits_to_keep=keep)
+                more = {
+                    k: v.to(device) if isinstance(v, torch.Tensor) else v
+                    for k, v in (extra[i] if extra else {}).items()
+                }
+                logits = model(
+                    input_ids=ids, use_cache=False, logits_to_keep=keep, **more
+                )
                 if "logprobs" in wanted:
                     lp = torch.log_softmax(logits.logits[0, -last:].float(), -1)
                     v, t = lp.topk(_TOP, -1)

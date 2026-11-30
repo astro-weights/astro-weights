@@ -11,6 +11,13 @@ the request and writes the arrays to ``run_dir/forward/<out>/<key>.npy``, a fold
 the kernel cannot write. ``read_result`` reads them back for the kernel's
 ``forward_result`` request, only for a finished forward job.
 
+An optional ``images`` list (one entry per text or prompt, each ``null`` or
+``{"path", "sha256"}``) pins one image to an entry of an image-text model (Granite
+Vision). The path is relative to the run directory and must stay inside it; the
+file is hash checked in the tool call and again when the job loads it. With an
+image, a text or prompt is the user message of the processor's chat template and
+token counts, positions and results include the image tokens.
+
 torch and transformers are imported only inside functions (the ``hf`` extra).
 """
 
@@ -26,6 +33,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from astro_weights.eval.images import read_image
 from astro_weights.mcp.edit_store import EditStore
 from astro_weights.mcp.handles import HANDLE_RE, HandleStore, Job, UnknownHandle
 
@@ -46,6 +54,8 @@ MAX_TF_ELEMENTS = 4_000_000  # n_texts * last_tokens: sizes the logprob arrays
 MAX_ATTN_TEXTS = 2
 MAX_ATTN_TOKENS = 2048
 MAX_PROMPTS = 512
+MAX_IMAGES = 64  # images per request
+MAX_IMAGE_BYTES = 32 * 2**20
 MAX_SEED = 2**63
 TEXT_PREVIEW = 4096  # chars per text in a generate summary
 PREVIEW_TOTAL = 32768  # chars over all texts of a generate summary
@@ -55,10 +65,13 @@ RESULTS = "forward"
 HF_HINT = "it needs torch and transformers: pip install 'astro-weights[hf]'"
 KEY_RE = re.compile(r"[a-z0-9_]{1,64}")
 OUT_RE = re.compile(r"[0-9a-f]{32}")
+SHA_RE = re.compile(r"[0-9a-f]{64}")
 _WANTS = ("attn", "hidden", "logprobs", "mlp")
-_TF_KEYS = frozenset({"kind", "texts", "return", "layers", "last_tokens", "arm"})
+_TF_KEYS = frozenset(
+    {"kind", "texts", "return", "layers", "last_tokens", "arm", "images"}
+)
 _GEN_KEYS = frozenset(
-    {"kind", "prompts", "max_new_tokens", "arm", "seed", "temperature"}
+    {"kind", "prompts", "max_new_tokens", "arm", "seed", "temperature", "images"}
 )
 _DIRTY = "?"  # applied-map value for a tensor in an unknown state
 
@@ -141,11 +154,113 @@ def _check_tokens(counts: Sequence[int]) -> None:
         )
 
 
+def _verified_image(run_dir: Path, i: int, pin: Mapping[str, str]) -> dict[str, str]:
+    """``pin`` with an absolute path, once the file is known to be the pinned image.
+
+    The path must be relative, free of ``..`` and, symlinks followed, a file inside
+    ``run_dir``; then the file is read and its sha256 and format checked. BadRequest
+    names only the index, never a path, hash or content. The job calls
+    this again, so a file swapped after the tool call is caught.
+    """
+    rel = pin["path"]
+    where = f'"images"[{i}]'
+    if Path(rel).is_absolute() or ".." in Path(rel).parts:
+        raise BadRequest(
+            f"{where}: path must be relative to the run directory, no '..'"
+        )
+    # One fixed message for every file-system outcome: the agent must not learn
+    # which files exist in the run directory or what their hashes are.
+    refused = BadRequest(
+        f"{where}: not a readable png/jpeg/webp image inside the run directory "
+        "matching its sha256"
+    )
+    root = Path(run_dir).resolve()
+    full = (root / rel).resolve()
+    if not full.is_relative_to(root) or not full.is_file():
+        raise refused
+    if full.stat().st_size > MAX_IMAGE_BYTES:
+        raise refused
+    file = {"path": str(full), "sha256": pin["sha256"]}
+    try:
+        read_image(f"images[{i}]", file)
+    except ValueError:
+        raise refused from None
+    return file
+
+
+def _image_pins(
+    req: Mapping[str, Any], n: int, what: str, run_dir: Path
+) -> tuple[list[dict[str, str] | None], list[dict[str, str] | None]] | None:
+    """(pins as asked, the same with absolute verified paths), or None without
+    an ``images`` key."""
+    if "images" not in req:
+        return None
+    value: Any = req["images"]
+    if not isinstance(value, list) or len(value) != n:
+        raise BadRequest(f'"images" must be a list with one entry per {what} ({n})')
+    if sum(v is not None for v in value) > MAX_IMAGES:
+        raise BadRequest(f'"images" holds more than {MAX_IMAGES} images')
+    pins: list[dict[str, str] | None] = []
+    files: list[dict[str, str] | None] = []
+    for i, v in enumerate(value):
+        if v is None:
+            pins.append(None)
+            files.append(None)
+            continue
+        ok = (
+            isinstance(v, Mapping)
+            and set(v) == {"path", "sha256"}
+            and isinstance(v["path"], str)
+            and v["path"] != ""
+            and "\0" not in v["path"]
+            and isinstance(v["sha256"], str)
+            and SHA_RE.fullmatch(v["sha256"]) is not None
+        )
+        if not ok:
+            raise BadRequest(
+                f'"images"[{i}] must be null or {{"path": <relative path>, '
+                f'"sha256": <64 lowercase hex digits>}}'
+            )
+        pin = {"path": v["path"], "sha256": v["sha256"]}
+        pins.append(pin)
+        files.append(_verified_image(run_dir, i, pin))
+    return pins, files
+
+
+def _counts(
+    model: Model,
+    texts: list[str],
+    files: Sequence[Mapping[str, str] | None] | None,
+    *,
+    chat: bool,
+) -> list[int]:
+    """Tokens per text; an entry with an image counts after the processor."""
+    if not files or not any(files):
+        return model.count_tokens(texts, chat=chat)
+    count = getattr(model, "count_image_tokens", None)
+    if count is None:
+        raise BadRequest("this model takes no images")
+    plain = [i for i, f in enumerate(files) if f is None]
+    pics = [i for i, f in enumerate(files) if f is not None]
+    out = [0] * len(texts)
+    if plain:
+        for i, c in zip(
+            plain, model.count_tokens([texts[i] for i in plain], chat=chat), strict=True
+        ):
+            out[i] = c
+    got = count([texts[i] for i in pics], [files[i] for i in pics])
+    for i, c in zip(pics, got, strict=True):
+        out[i] = c
+    return out
+
+
 def _teacher_forced(
     req: Mapping[str, Any], model: Model, store: EditStore
 ) -> dict[str, Any]:
     _check_keys(req, _TF_KEYS)
     texts = _strings(req, "texts", MAX_TEXTS)
+    run_dir = store.dir.parent  # the sandbox boundary for image paths
+    shots = _image_pins(req, len(texts), "text", run_dir)
     ret: Any = req.get("return")
     ok = isinstance(ret, list) and ret and all(x in _WANTS for x in ret)
     if not ok:
@@ -177,7 +292,7 @@ def _teacher_forced(
         if len(texts) > MAX_ATTN_TEXTS:
             raise BadRequest(f'"attn" allows at most {MAX_ATTN_TEXTS} texts')
     arm = _check_arm(req.get("arm"), ("base", "edited"), store)
-    counts = model.count_tokens(texts, chat=False)
+    counts = _counts(model, texts, shots[1] if shots else None, chat=False)
     _check_tokens(counts)
     if "attn" in want:
         if max(counts) > MAX_ATTN_TOKENS:
@@ -188,7 +303,7 @@ def _teacher_forced(
                 f'"attn": texts * layers * heads * max_tokens**2 must be at most '
                 f"{MAX_ATTN_ELEMENTS}; got {size} ({heads} heads)"
             )
-    return {
+    clean: dict[str, Any] = {
         "kind": "teacher_forced",
         "texts": texts,
         "return": want,
@@ -196,6 +311,9 @@ def _teacher_forced(
         "last_tokens": last,
         "arm": arm,
     }
+    if shots:
+        clean["images"] = shots[0]
+    return clean
 
 
 def _generate(
@@ -203,6 +321,7 @@ def _generate(
 ) -> dict[str, Any]:
     _check_keys(req, _GEN_KEYS)
     prompts = _strings(req, "prompts", MAX_PROMPTS)
+    shots = _image_pins(req, len(prompts), "prompt", store.dir.parent)
     new = _int(req, "max_new_tokens", None, 1, max_new_tokens)
     seed = _int(req, "seed", 0, 0, MAX_SEED - 1)
     temp = req.get("temperature", 0.0)
@@ -210,8 +329,8 @@ def _generate(
     if not number or not math.isfinite(temp) or temp < 0:
         raise BadRequest('"temperature" must be a finite number >= 0 (0 is greedy)')
     arm = _check_arm(req.get("arm"), ("base", "edited", "both"), store)
-    _check_tokens(model.count_tokens(prompts, chat=True))
-    return {
+    _check_tokens(_counts(model, prompts, shots[1] if shots else None, chat=True))
+    clean: dict[str, Any] = {
         "kind": "generate",
         "prompts": prompts,
         "max_new_tokens": new,
@@ -219,6 +338,9 @@ def _generate(
         "seed": seed,
         "temperature": float(temp),
     }
+    if shots:
+        clean["images"] = shots[0]
+    return clean
 
 
 def check_request(
@@ -380,11 +502,14 @@ class ForwardBackend:
         on the first job."""
         self.model_dir = Path(model_dir)
         self.store = store
+        self.run_dir = store.dir.parent
         self._device = device
         self._dtype = dtype
         self._lock = threading.Lock()  # jobs, the model and the applied map
         self._tok_lock = threading.Lock()  # the tool call's own tokenizer
         self._counter: Any = None
+        self._counter_proc: Any = None
+        self._proc: Any = None
         self._layers: tuple[int, list[int], int] | None = None
         self._model: Any = None
         self._tok: Any = None
@@ -416,6 +541,51 @@ class ForwardBackend:
                 max_length=MAX_TEXT_TOKENS + 1,
             )
             return [len(ids) for ids in enc["input_ids"]]
+
+    def _load_processor(self) -> Any:
+        """The model's AutoProcessor; BadRequest unless the model is image-text and
+        has a processor."""
+        _, transformers = _import_hf()
+        config = transformers.AutoConfig.from_pretrained(
+            self.model_dir, local_files_only=True
+        )
+        if (
+            _auto_class(transformers, config)
+            is not transformers.AutoModelForImageTextToText
+        ):
+            raise BadRequest(
+                "this model takes no images: it is not an image-text model"
+            )
+        try:
+            return transformers.AutoProcessor.from_pretrained(
+                self.model_dir, local_files_only=True
+            )
+        except (OSError, ValueError) as e:
+            raise BadRequest(
+                f"this model takes no images: no processor ({e})"
+            ) from None
+
+    def count_image_tokens(
+        self, texts: Sequence[str], files: Sequence[Mapping[str, str]]
+    ) -> list[int]:
+        """Tokens per prompt with its image, as the processor builds them (image
+        tokens included). ``files`` are verified, absolute pins."""
+        from astro_weights.runners.generate import _image_text, _load_image
+
+        with self._tok_lock:
+            if self._counter_proc is None:
+                self._counter_proc = self._load_processor()
+            proc = self._counter_proc
+            return [
+                len(
+                    proc(
+                        text=[_image_text(proc, t, None)],
+                        images=[_load_image({"item_id": "image", "image": f})],
+                        return_tensors="pt",
+                    )["input_ids"][0]
+                )
+                for t, f in zip(texts, files, strict=True)
+            ]
 
     def layers(self) -> tuple[int, list[int], int]:
         """(layers, full attention layers, heads) of a weightless copy of the model."""
@@ -525,27 +695,54 @@ class ForwardBackend:
             self._copy(name, self.store.original(name))
             del self._applied[name]
 
+    def _image(self, i: int, pin: Mapping[str, str]) -> Any:
+        """Image ``i`` of the request as a PIL image, checked again against the run
+        directory and its hash."""
+        from astro_weights.runners.generate import _load_image
+
+        file = _verified_image(self.run_dir, i, pin)
+        return _load_image({"item_id": f"images[{i}]", "image": file})
+
+    def _processor(self) -> Any:
+        if self._proc is None:
+            self._proc = self._load_processor()
+        return self._proc
+
     def _teacher_forced(self, req: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
+        from astro_weights.runners.generate import _image_text
         from astro_weights.runners.hooks import capture
 
         self._sync(req["arm"])
-        ids = [
-            list(self._tok(t, add_special_tokens=False)["input_ids"])
-            for t in req["texts"]
-        ]
+        pins = req.get("images") or [None] * len(req["texts"])
+        ids: list[list[int]] = []
+        extra: list[dict[str, Any]] = []
+        for i, (text, pin) in enumerate(zip(req["texts"], pins, strict=True)):
+            if pin is None:
+                ids.append(list(self._tok(text, add_special_tokens=False)["input_ids"]))
+                extra.append({})
+                continue
+            proc = self._processor()
+            enc = proc(
+                text=[_image_text(proc, text, None)],
+                images=[self._image(i, pin)],
+                return_tensors="pt",
+            )
+            ids.append(enc["input_ids"][0].tolist())
+            extra.append({k: v for k, v in enc.items() if k != "input_ids"})
         arrays = capture(
             self._model,
             ids,
             want=req["return"],
             layers=req["layers"],
             last_tokens=req["last_tokens"],
+            extra=extra if any(extra) else None,
         )
         shapes: dict[str, list[int]] = {}
         for key, arr in arrays.items():
             name = key.lower()
             _save_array(out_dir / f"{name}.npy", arr)
             shapes[name] = list(arr.shape)
-        return {
+        result: dict[str, Any] = {
             "kind": "teacher_forced",
             "arm": req["arm"],
             "n": len(ids),
@@ -555,9 +752,12 @@ class ForwardBackend:
             "arrays": shapes,
             "keys": sorted(shapes),
         }
+        if "images" in req:
+            result["images"] = _image_shas(req["images"])
+        return result
 
     def _generate(self, req: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
-        from astro_weights.runners.generate import _prompt_text, _run_one
+        from astro_weights.runners.generate import _image_text, _prompt_text, _run_one
 
         torch, _ = _import_hf()
         model, tok = self._model, self._tok
@@ -565,9 +765,20 @@ class ForwardBackend:
         sampling = {"temperature": temp} if temp > 0 else None
         eos = model.generation_config.eos_token_id
         eos_ids = set(eos if isinstance(eos, list) else [] if eos is None else [eos])
-        prompts = [_prompt_text(tok, p, True) for p in req["prompts"]]
+        pins = req.get("images") or [None] * len(req["prompts"])
+        pics = [None if p is None else self._image(i, p) for i, p in enumerate(pins)]
+        proc: Any = None if all(p is None for p in pins) else self._processor()
+        prompts = [
+            (_image_text(proc, p, None), True)
+            if pic is not None
+            else _prompt_text(tok, p, True)
+            for p, pic in zip(req["prompts"], pics, strict=True)
+        ]
         total = sum(
-            len(tok(t, add_special_tokens=not chat)["input_ids"]) for t, chat in prompts
+            len(proc(text=[t], images=[pic], return_tensors="pt")["input_ids"][0])
+            if pic is not None
+            else len(tok(t, add_special_tokens=not chat)["input_ids"])
+            for (t, chat), pic in zip(prompts, pics, strict=True)
         )
         both = req["arm"] == "both"
         arms = ["base", "edited"] if both else [req["arm"]]
@@ -579,10 +790,11 @@ class ForwardBackend:
             torch.manual_seed(req["seed"])
             rows = [
                 _run_one(
-                    model, tok, text, chat, req["max_new_tokens"], eos_ids, sampling
+                    model, tok, text, chat, req["max_new_tokens"], eos_ids, sampling,
+                    proc, pic,
                 )
-                for text, chat in prompts
-            ]
+                for (text, chat), pic in zip(prompts, pics, strict=True)
+            ]  # fmt: skip
             key = f"texts_{arm}" if both else "texts"
             _save_texts(out_dir / f"{key}.json", [r[0] for r in rows])
             keys.append(key)
@@ -599,7 +811,7 @@ class ForwardBackend:
                 "n_tokens": [r[1] for r in rows],
                 "hit_cap": [r[2] for r in rows],
             }
-        return {
+        result: dict[str, Any] = {
             "kind": "generate",
             "arm": req["arm"],
             "n": len(prompts),
@@ -610,6 +822,14 @@ class ForwardBackend:
             "arms": summary,
             "keys": keys,
         }
+        if "images" in req:
+            result["images"] = _image_shas(req["images"])
+        return result
+
+
+def _image_shas(pins: Sequence[Mapping[str, str] | None]) -> list[str | None]:
+    """The sha256 of each pinned image, ``None`` for a text without one."""
+    return [None if p is None else p["sha256"] for p in pins]
 
 
 def executor(

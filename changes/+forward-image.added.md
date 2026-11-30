@@ -1,0 +1,1 @@
+MCP `forward_pass` (`teacher_forced` and `generate`) takes an optional `images` list: one pinned image (`{"path", "sha256"}`, path inside the run directory) per text or prompt, for image-text models such as Granite Vision.
