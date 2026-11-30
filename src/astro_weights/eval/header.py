@@ -108,19 +108,31 @@ def check_headers(
     `arm_keys` names `extra_body` keys that may differ between the arms, for two arms
     on one server that differ only in a request field such as a `lora` scale.
     """
-    skip = PROVENANCE_KEYS | frozenset(ignore)
-    b = {**_DEFAULTS, **_arm_free(base, arm_keys)}
-    e = {**_DEFAULTS, **_arm_free(edit, arm_keys)}
-    diffs = [
-        f"{k}: base={b.get(k, _MISSING)!r} edit={e.get(k, _MISSING)!r}"
-        for k in sorted((b.keys() | e.keys()) - skip)
-        if k not in b or k not in e or b[k] != e[k]
-    ]
+    diffs = config_diffs(base, edit, ignore, arm_keys)
     if diffs:
         raise ValueError(
             "arms ran under different settings and are not comparable: "
             + "; ".join(diffs)
         )
+
+
+def config_diffs(
+    a: Mapping[str, Any],
+    b: Mapping[str, Any],
+    ignore: Collection[str] = (),
+    arm_keys: Collection[str] = (),
+    names: tuple[str, str] = ("base", "edit"),
+) -> list[str]:
+    """`key: <names[0]>=... <names[1]>=...` for every CONFIG key that differs."""
+    skip = PROVENANCE_KEYS | frozenset(ignore)
+    x = {**_DEFAULTS, **_arm_free(a, arm_keys)}
+    y = {**_DEFAULTS, **_arm_free(b, arm_keys)}
+    m, n = names
+    return [
+        f"{k}: {m}={x.get(k, _MISSING)!r} {n}={y.get(k, _MISSING)!r}"
+        for k in sorted((x.keys() | y.keys()) - skip)
+        if k not in x or k not in y or x[k] != y[k]
+    ]
 
 
 def _arm_free(header: Mapping[str, Any], arm_keys: Collection[str]) -> dict[str, Any]:
