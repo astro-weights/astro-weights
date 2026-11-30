@@ -1,4 +1,6 @@
-"""TEDS for CSV tables (stdlib only).
+"""`teds_csv`: TEDS for CSV tables with our own CSV to table rule (stdlib only).
+
+Not comparable with the TEDS numbers on the Granite Vision 5.0 card (see below).
 
 TEDS is Zhong et al. 2020, https://arxiv.org/abs/1911.10683 (PubTabNet): both
 tables become trees, `1 - tree edit distance / max(node counts)`. Costs follow
@@ -21,7 +23,7 @@ import io
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-__all__ = ["csv_teds"]
+__all__ = ["teds_csv"]
 
 
 @dataclass
@@ -121,8 +123,8 @@ def _table(text: str) -> _Node | None:
     )
 
 
-def csv_teds(pred: str, gold: str) -> float:
-    """TEDS in [0, 1] between two CSV texts; 0 when either has no cell."""
+def teds_csv(pred: str, gold: str) -> float:
+    """`teds_csv` in [0, 1] between two CSV texts; 0 when either has no cell."""
     p, g = _table(pred), _table(gold)
     if p is None or g is None:
         return 0.0

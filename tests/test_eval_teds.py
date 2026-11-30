@@ -1,11 +1,11 @@
 import pytest
 
-from astro_weights.eval.teds import _levenshtein, _table, csv_teds
+from astro_weights.eval.teds import _levenshtein, _table, teds_csv
 
 
 def test_identical_is_one() -> None:
     t = "x,y,z\n1,2,3\n4,5,6"
-    assert csv_teds(t, t) == 1.0
+    assert teds_csv(t, t) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -29,30 +29,30 @@ def test_identical_is_one() -> None:
     ],
 )
 def test_hand_computed(pred: str, gold: str, want: float) -> None:
-    assert csv_teds(pred, gold) == pytest.approx(want)
+    assert teds_csv(pred, gold) == pytest.approx(want)
 
 
 def test_both_cells_empty_cost_nothing() -> None:
-    assert csv_teds("a,,c", "a,,c") == 1.0
+    assert teds_csv("a,,c", "a,,c") == 1.0
 
 
 @pytest.mark.parametrize("bad", ["", "\n\n", "  \n"])
 def test_nothing_to_parse_is_zero(bad: str) -> None:
-    assert csv_teds(bad, "a,b") == 0.0
-    assert csv_teds("a,b", bad) == 0.0
-    assert csv_teds(bad, bad) == 0.0
+    assert teds_csv(bad, "a,b") == 0.0
+    assert teds_csv("a,b", bad) == 0.0
+    assert teds_csv(bad, bad) == 0.0
 
 
 def test_whitespace_blank_lines_and_quotes() -> None:
-    assert csv_teds("a , b\n\n c,d\n", "a,b\nc,d") == 1.0
+    assert teds_csv("a , b\n\n c,d\n", "a,b\nc,d") == 1.0
     assert len(_table('"a,b",c\n"x ""y""",z').children[0].children) == 2  # type: ignore[union-attr]
     # several tables separated by blank lines are one table
-    assert csv_teds("a,b\n\nc,d", "a,b\nc,d") == 1.0
+    assert teds_csv("a,b\n\nc,d", "a,b\nc,d") == 1.0
 
 
 def test_unparseable_csv_is_zero() -> None:
     huge = '"' + "x" * 200_000 + '"'  # beyond csv's field size limit
-    assert csv_teds(huge, "a") == 0.0
+    assert teds_csv(huge, "a") == 0.0
 
 
 def test_levenshtein() -> None:
@@ -62,5 +62,5 @@ def test_levenshtein() -> None:
 
 
 def test_score_stays_in_unit_interval() -> None:
-    assert csv_teds("q", "a,b,c\n1,2,3\n4,5,6") >= 0.0
-    assert csv_teds("a,b,c\n1,2,3\n4,5,6", "q") >= 0.0
+    assert teds_csv("q", "a,b,c\n1,2,3\n4,5,6") >= 0.0
+    assert teds_csv("a,b,c\n1,2,3\n4,5,6", "q") >= 0.0
