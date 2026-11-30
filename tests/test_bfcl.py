@@ -139,6 +139,12 @@ def test_perfect_run_totals_and_history(tasks: dict[str, BfclTask]) -> None:
     assert [t.role for t in rec.turns] == [
         *["user", "assistant", "tool", "assistant"] * 2
     ]
+    assert [t.finish_reason for t in rec.turns[:4]] == [
+        None,
+        "tool_calls",
+        None,
+        "stop",
+    ]
     assert rec.turns[2].text == '{"posted": 2}'
     assert rec.turns[6].text == '{"tweets": ["first", "hello"]}'
     # the tool result goes back under the call's id; the second turn sees the first

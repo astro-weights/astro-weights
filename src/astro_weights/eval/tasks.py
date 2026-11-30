@@ -20,18 +20,28 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class Turn:
-    """One message of a task transcript. `output_tokens` is 0 unless `role` is "assistant"."""
+    """One message of a task transcript.
+
+    `output_tokens` is 0 and `finish_reason` None unless `role` is "assistant";
+    `finish_reason` is the server's (`stop`, `length`, ...), None when it gave none.
+    """
 
     role: str
     text: str
     tool_calls: tuple[ToolCall, ...] = ()
     output_tokens: int = 0
+    finish_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.output_tokens < 0 or (self.role != "assistant" and self.output_tokens):
             raise ValueError(
                 f"turn role {self.role!r} has output_tokens={self.output_tokens}; "
                 "only assistant turns count tokens"
+            )
+        if self.role != "assistant" and self.finish_reason is not None:
+            raise ValueError(
+                f"turn role {self.role!r} has finish_reason={self.finish_reason!r}; "
+                "only assistant turns have one"
             )
 
 
@@ -123,12 +133,16 @@ def _call(obj: object) -> ToolCall:
 
 
 def _turn(obj: object) -> Turn:
-    o = _keys(obj, {"role", "text", "tool_calls", "output_tokens"}, set(), "turn")
+    o = _keys(
+        obj, {"role", "text", "tool_calls", "output_tokens"}, {"finish_reason"}, "turn"
+    )
+    finish = o.get("finish_reason")  # absent in files written before 0.4
     if not (
         isinstance(o["role"], str)
         and isinstance(o["text"], str)
         and isinstance(o["tool_calls"], list)
         and _is_int(o["output_tokens"])
+        and (finish is None or isinstance(finish, str))
     ):
         raise ValueError("wrong value type")
     return Turn(
@@ -136,6 +150,7 @@ def _turn(obj: object) -> Turn:
         o["text"],
         tuple(_call(c) for c in o["tool_calls"]),
         o["output_tokens"],
+        finish,
     )
 
 

@@ -1,7 +1,7 @@
 """TaskRecord JSONL and compare_tasks / format_tasks."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -49,7 +49,7 @@ def test_round_trip_and_unicode(tmp_path: Path) -> None:
     recs = [
         _task("base", 0, 0, True, 12, 2, 1),
         TaskRecord.from_turns(
-            "é", 1, "edit", "h", [Turn("assistant", "ü", (), 3)], False, "c"
+            "é", 1, "edit", "h", [Turn("assistant", "ü", (), 3, "length")], False, "c"
         ),
     ]
     p = tmp_path / "t.jsonl"
@@ -73,6 +73,19 @@ def test_totals_mismatch_refused(tmp_path: Path) -> None:
 def test_turn_tokens_only_on_assistant() -> None:
     with pytest.raises(ValueError, match="only assistant"):
         Turn("tool", "r", (), 5)
+    with pytest.raises(ValueError, match="only assistant"):
+        Turn("user", "q", (), 0, "stop")
+
+
+def test_turn_without_finish_reason_reads(tmp_path: Path) -> None:
+    """Files written before `finish_reason` existed still read, as None."""
+    rec = _task("base", 0, 0, True, 12, 2, 1)
+    obj = json.loads(json.dumps(asdict(rec)))
+    for t in obj["turns"]:
+        del t["finish_reason"]
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps(obj) + "\n")
+    assert read_tasks(p) == [rec]
 
 
 def _line(**kw: object) -> str:

@@ -565,7 +565,13 @@ def run_task(
                 break
             messages.append(reply.message)
             turns.append(
-                Turn("assistant", reply.text, reply.tool_calls, reply.output_tokens)
+                Turn(
+                    "assistant",
+                    reply.text,
+                    reply.tool_calls,
+                    reply.output_tokens,
+                    reply.finish_reason,
+                )
             )
             if not reply.tool_calls:
                 break
