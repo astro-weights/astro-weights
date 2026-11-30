@@ -230,3 +230,24 @@ def test_format_tasks() -> None:
     assert "MDE=" in lines[2]
     assert "MDE=" not in lines[3] + lines[4]
     assert lines[-1].startswith("WARNING: only 30 tasks")
+
+
+def _asst(text: str, calls: int = 0) -> TaskRecord:
+    tc = tuple(ToolCall("f", "{}") for _ in range(calls))
+    turns = [Turn("user", "go"), Turn("assistant", text, tc, 5)]
+    return TaskRecord.from_turns("t", 0, "a", "h", turns, False)
+
+
+def test_parse_loss_counts_call_text_without_calls() -> None:
+    from astro_weights.eval.tasks import parse_loss
+
+    recs = [
+        _asst('<tool_call>{"name": "f"}</tool_call>'),  # marker, no call: lost
+        _asst("x <|tool_call>call:f{}<tool_call|>"),  # marker, no call: lost
+        _asst('ok {"function": {"name": "f", "parameters": {}}}'),  # JSON call: lost
+        _asst("<tool_call>f</tool_call>", calls=1),  # parsed: not lost
+        _asst("The name is f and its arguments are {x}."),  # prose: not lost
+        _asst('{"name": "f"} {not json'),  # no arguments key: not lost
+    ]
+    assert parse_loss(recs) == (3, 6)
+    assert parse_loss([]) == (0, 0)

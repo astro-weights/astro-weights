@@ -596,6 +596,100 @@ def test_bfcl_reply_without_usage_exits_1(
     assert got["total"] == len(bfcl.load_bfcl(bfcl_root))
 
 
+def _bfcl_cfg(tmp: Path, url: str, **kw: Any) -> Path:
+    keys: dict[str, Any] = {
+        "kind": "bfcl", "arm": "base", "base_url": url, "model": "m",
+        "max_new_tokens": 16, "bfcl_root": "bfcl", "out": "b.jsonl",
+    }  # fmt: skip
+    return _write(tmp / "ARM.toml", **{**keys, **kw})
+
+
+def _done_ids(path: Path) -> list[str]:
+    return sorted({json.loads(ln)["task_id"] for ln in path.read_text().splitlines()})
+
+
+def test_bfcl_shards_write_one_file_each_and_flags_override(
+    tmp_path: Path, bfcl_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = tmp_path / "ids.txt"
+    ids.write_text("toy_0\ntoy_1\ntoy_2\n")
+    with serve(lambda _b: ok("done")) as (url, _state):
+        cfg = _bfcl_cfg(tmp_path, url, run_ids="ids.txt", shard="0/2")
+        code, out, _ = gen(cfg, "--json", capsys=capsys)
+        assert code == 0
+        s0 = tmp_path / "b.shard0of2.jsonl"
+        assert json.loads(out) == {
+            "arm": "base", "out": str(s0), "done": 2, "total": 2,
+        }  # fmt: skip
+        assert read_header(header_path(s0))["shard"] == "0/2"
+        code, out, _ = gen(cfg, "--shard", "1/2", "--json", capsys=capsys)
+        assert code == 0
+        s1 = tmp_path / "b.shard1of2.jsonl"
+        assert json.loads(out)["out"] == str(s1)
+        assert _done_ids(s0) == ["toy_0", "toy_2"]
+        assert _done_ids(s1) == ["toy_1"]
+        assert not (tmp_path / "b.jsonl").exists()
+        assert gen(cfg, capsys=capsys)[0] == 2  # shard 0 again, no --resume
+        only = tmp_path / "only.json"
+        only.write_text('["toy_1"]')
+        code, out, _ = gen(
+            cfg, "--shard", "0/1", "--run-ids", str(only), "--json", capsys=capsys
+        )
+        assert code == 0
+        assert _done_ids(tmp_path / "b.shard0of1.jsonl") == ["toy_1"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "msg"),
+    [
+        (["--shard", "3/3"], "shard"),
+        (["--shard", "x"], "shard"),
+        (["--run-ids", "missing.txt"], "missing.txt"),
+        (["--run-ids", "IDS"], "no task 'nope'"),
+        (["--shard", "5/9"], "no tasks selected"),
+    ],
+)
+def test_bfcl_selection_refused_before_any_request(
+    tmp_path: Path, bfcl_root: Path, capsys: pytest.CaptureFixture[str],
+    flags: list[str], msg: str,
+) -> None:  # fmt: skip
+    (tmp_path / "ids.txt").write_text("toy_0\nnope\n")
+    flags = [str(tmp_path / "ids.txt") if f == "IDS" else f for f in flags]
+    with serve(lambda _b: ok("done")) as (url, state):
+        code, _, err = gen(_bfcl_cfg(tmp_path, url), *flags, capsys=capsys)
+        assert code == 2
+        assert msg in err
+        assert not state.requests
+
+
+def test_shard_flags_refused_for_other_kinds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _http_cfg(tmp_path, "http://127.0.0.1:1")
+    code, _, err = gen(cfg, "--shard", "0/2", capsys=capsys)
+    assert code == 2
+    assert "bfcl arm" in err
+
+
+def test_bfcl_categories_reach_the_loader(
+    tmp_path: Path, bfcl_root: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    real = bfcl.load_bfcl
+    seen: list[dict[str, Any]] = []
+
+    def loader(root: Path, **kw: Any) -> Any:
+        seen.append(kw)
+        return real(root, **kw)
+
+    monkeypatch.setattr(bfcl, "load_bfcl", loader)
+    with serve(lambda _b: ok("done")) as (url, _state):
+        cats = ["multi_turn_base", "multi_turn_miss_func"]
+        gen(_bfcl_cfg(tmp_path, url, categories=cats), capsys=capsys)
+    assert seen == [{"categories": tuple(cats)}]
+    assert len(_done_ids(tmp_path / "b.jsonl")) > len(bfcl.load_bfcl(bfcl_root))
+
+
 def test_bfcl_bad_root_exits_2(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
