@@ -27,12 +27,19 @@ def _sha(name: str) -> str:
 @pytest.fixture
 def fixture_pins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the tiny fixture files instead of the real data."""
-    pins = {n: replace(PINS[n], sha256=_sha(n)) for n in PINS}
+    pins = {n: replace(PINS[n], sha256=_sha(n)) for n in FILES}
     monkeypatch.setattr(suites, "PINS", pins)
 
 
 def test_pins_are_complete() -> None:
-    assert set(PINS) == {"gsm8k", "ifeval", "mmlu_pro"}
+    assert set(PINS) == {
+        "gsm8k",
+        "ifeval",
+        "mmlu_pro",
+        "chartnet_csv",
+        "chartnet_summary",
+        "varex",
+    }
     for pin in PINS.values():
         assert len(pin.sha256) == 64
         assert len(pin.revision) == 40

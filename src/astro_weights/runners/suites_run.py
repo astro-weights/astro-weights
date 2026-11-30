@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from astro_weights.eval import Record, write_jsonl
-from astro_weights.eval.suites import PINS, load_suite, suite_grader
+from astro_weights.eval.suites import IMAGE_SUITES, PINS, load_suite, suite_grader
 from astro_weights.runners.endpoint import generate_records_http, run_header_http
 
 __all__ = ["HFBackend", "HttpBackend", "run_suites"]
@@ -29,6 +29,7 @@ class HFBackend:
     tokenizer: Any
     batch_size: int = 1
     chat: bool = True
+    processor: Any = None  # the model's AutoProcessor; image suites need it
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,7 @@ def _generate(
     return generate_records(
         backend.model, backend.tokenizer, items, arm, _placeholder, max_new_tokens,
         seed, backend.chat, out=path, resume=resume, batch_size=backend.batch_size,
-        system=system, header=header,
+        system=system, header=header, processor=backend.processor,
     )  # fmt: skip
 
 
@@ -156,7 +157,13 @@ def run_suites(
     paths = suite_paths or {}
     out: dict[str, Path] = {}
     for name in names:
-        data = load_suite(name, paths.get(name), cache_dir=cache_dir)
+        grade = suite_grader(name)  # before any request: a suite may have none
+        data = load_suite(
+            name,
+            paths.get(name),
+            cache_dir=cache_dir,
+            n=limit if name in IMAGE_SUITES else None,
+        )
         items = data.items[:limit]
         path = Path(out_dir) / name / f"{arm}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -172,7 +179,6 @@ def run_suites(
         records = _generate(
             backend, items, arm, path, header, max_new_tokens, seed, resume, system
         )
-        grade = suite_grader(name)
         graded = [
             replace(r, score=float(grade(item, r.output)))
             for item, r in zip(items, records, strict=True)
