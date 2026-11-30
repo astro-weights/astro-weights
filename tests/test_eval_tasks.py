@@ -233,16 +233,38 @@ def test_format_tasks() -> None:
     )
     lines = out.splitlines()
     assert lines[0] == "n=30 tasks  K=4"
-    assert [x.split(":")[0] for x in lines[1:5]] == [
+    assert [x.split(":")[0] for x in lines[1:6]] == [
         "pass rate",
         "tokens/task",
         "tool calls/task",
         "turns/task",
+        "cap-hit share",
     ]
+    assert "sign test p=" in lines[1]
+    assert lines[5].startswith("cap-hit share: base=0.0%  edit=0.0%")
     assert "MDE=" in lines[1]
     assert "MDE=" in lines[2]
     assert "MDE=" not in lines[3] + lines[4]
     assert lines[-1].startswith("WARNING: only 30 tasks")
+
+
+def test_cap_hit_from_finish_reason_length() -> None:
+    def capped(r: TaskRecord, finish: str) -> TaskRecord:
+        turns = [
+            replace(u, finish_reason=finish) if u.role == "assistant" else u
+            for u in r.turns
+        ]
+        return TaskRecord.from_turns(
+            r.task_id, r.trial, r.arm, r.prompt_hash, turns, r.passed
+        )
+
+    base, edit = _arm("base", 1, 0), _arm("edit", 1, 1)
+    base = [capped(r, "stop") for r in base]
+    edit = [capped(r, "length") if i < 6 else r for i, r in enumerate(edit)]
+    p = compare_tasks(base, edit, n_boot=50).pass_rate
+    assert (p.cap_hit_base, p.cap_hit_edit) == (0.0, 0.2)
+    assert p.cap_hit_p == pytest.approx(2 * 0.5**6)
+    assert "edit=20.0%" in format_tasks(compare_tasks(base, edit, n_boot=50))
 
 
 def _asst(text: str, calls: int = 0) -> TaskRecord:

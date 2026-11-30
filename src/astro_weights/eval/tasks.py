@@ -247,7 +247,10 @@ class TaskComparison:
 
 
 def _records(tasks: Sequence[TaskRecord], count: str | None) -> list[Record]:
-    """Records for `compare`: score is `passed`; n_output_tokens is the named total (or tokens)."""
+    """Records for `compare`: score is `passed`; n_output_tokens is the named total (or tokens).
+
+    hit_cap: some assistant turn ended with finish_reason "length" (files before 0.4 have none).
+    """
     return [
         Record(
             t.task_id,
@@ -257,7 +260,7 @@ def _records(tasks: Sequence[TaskRecord], count: str | None) -> list[Record]:
             "",
             float(t.passed),
             t.output_tokens if count is None else getattr(t, count),
-            False,
+            any(u.finish_reason == "length" for u in t.turns),
             t.cluster_id,
         )
         for t in tasks
@@ -326,17 +329,22 @@ def _row(name: str, d: TaskDiff, fmt: str) -> str:
 
 
 def format_tasks(cmp: TaskComparison) -> str:
-    """Rows for pass rate, tokens, tool calls and turns per task; MDE on pass and tokens."""
+    """Rows for pass rate (sign test), tokens, tool calls, turns per task, cap-hit share."""
     p = cmp.pass_rate
     lines = [
         f"n={cmp.n_tasks} tasks  K={cmp.k}",
         (
             f"pass rate: base={p.mean_base:.4f}  edit={p.mean_edit:.4f}  diff={p.diff:+.4f}  "
             f"95% CI [{p.ci95[0]:+.4f}, {p.ci95[1]:+.4f}] ({p.ci95_method})  MDE={p.score_mde:.4f}"
+            + ("" if p.sign_test_p is None else f"  sign test p={p.sign_test_p:.3g}")
         ),
         _row("tokens/task", cmp.tokens, ".1f") + f"  MDE={p.tokens_mde:.1f}",
         _row("tool calls/task", cmp.tool_calls, ".2f"),
         _row("turns/task", cmp.turns, ".2f"),
+        (
+            f"cap-hit share: base={p.cap_hit_base:.1%}  edit={p.cap_hit_edit:.1%}  "
+            f"McNemar p={p.cap_hit_p:.3g}"
+        ),
     ]
     if p.small_n:
         lines.append(
