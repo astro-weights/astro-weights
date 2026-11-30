@@ -159,29 +159,32 @@ def _verified_image(run_dir: Path, i: int, pin: Mapping[str, str]) -> dict[str, 
 
     The path must be relative, free of ``..`` and, symlinks followed, a file inside
     ``run_dir``; then the file is read and its sha256 and format checked. BadRequest
-    names the index and the run-relative path, never the content. The job calls
+    names only the index, never a path, hash or content. The job calls
     this again, so a file swapped after the tool call is caught.
     """
     rel = pin["path"]
     where = f'"images"[{i}]'
-    parts = Path(rel).parts
-    if Path(rel).is_absolute() or ".." in parts:
+    if Path(rel).is_absolute() or ".." in Path(rel).parts:
         raise BadRequest(
             f"{where}: path must be relative to the run directory, no '..'"
         )
+    # One fixed message for every file-system outcome: the agent must not learn
+    # which files exist in the run directory or what their hashes are.
+    refused = BadRequest(
+        f"{where}: not a readable png/jpeg/webp image inside the run directory "
+        "matching its sha256"
+    )
     root = Path(run_dir).resolve()
     full = (root / rel).resolve()
-    if not full.is_relative_to(root):
-        raise BadRequest(f"{where}: path {rel!r} resolves outside the run directory")
-    if not full.is_file():
-        raise BadRequest(f"{where}: no file at {rel!r} in the run directory")
+    if not full.is_relative_to(root) or not full.is_file():
+        raise refused
     if full.stat().st_size > MAX_IMAGE_BYTES:
-        raise BadRequest(f"{where}: {rel!r} is over {MAX_IMAGE_BYTES} bytes")
+        raise refused
     file = {"path": str(full), "sha256": pin["sha256"]}
     try:
         read_image(f"images[{i}]", file)
-    except ValueError as e:
-        raise BadRequest(f"{where}: {str(e).replace(str(full), rel)}") from None
+    except ValueError:
+        raise refused from None
     return file
 
 
@@ -209,6 +212,7 @@ def _image_pins(
             and set(v) == {"path", "sha256"}
             and isinstance(v["path"], str)
             and v["path"] != ""
+            and "\0" not in v["path"]
             and isinstance(v["sha256"], str)
             and SHA_RE.fullmatch(v["sha256"]) is not None
         )

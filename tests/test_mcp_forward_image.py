@@ -8,6 +8,7 @@ pixel values fit together.
 """
 
 import hashlib
+import re
 import secrets
 import sys
 import types
@@ -197,6 +198,9 @@ def test_the_job_checks_the_file_again(backend: ForwardBackend) -> None:
         backend.run(clean, backend.run_dir / forward.RESULTS / secrets.token_hex(16))
 
 
+FIXED = r'"images"\[0\]: not a readable png/jpeg/webp image'
+
+
 def refuse(
     b: ForwardBackend, images: Any, match: str, base: dict[str, Any] = TF
 ) -> None:
@@ -220,16 +224,16 @@ def test_paths_stay_inside_the_run_dir(backend: ForwardBackend, tmp_path: Path) 
     for key in ("absolute", "dotdot", "dotdot_in"):
         refuse(backend, [pins[key]], r'"images"\[0\]: path must be relative')
     for key in ("symlink", "symlink_dir"):
-        refuse(backend, [pins[key]], r'"images"\[0\].*outside the run directory')
+        refuse(backend, [pins[key]], FIXED)
 
 
 def test_other_bad_images(backend: ForwardBackend) -> None:
     ok = put(backend, "ok.png", png(b"ok"))
-    refuse(backend, [{"path": "img/none.png", "sha256": "0" * 64}], "no file at")
-    refuse(backend, [{"path": "img", "sha256": "0" * 64}], "no file at")
-    refuse(backend, [ok | {"sha256": "0" * 64}], r"images.\[0\].*sha256")
+    refuse(backend, [{"path": "img/none.png", "sha256": "0" * 64}], FIXED)
+    refuse(backend, [{"path": "img", "sha256": "0" * 64}], FIXED)
+    refuse(backend, [ok | {"sha256": "0" * 64}], FIXED)
     text = put(backend, "t.png", b"not an image")
-    refuse(backend, [text], "not png, jpeg or webp")
+    refuse(backend, [text], FIXED)
     refuse(backend, [ok, ok], r"one entry per text \(1\)")
     refuse(backend, "x", "one entry per text")
     refuse(backend, [{"path": "img/ok.png"}], r"null or")
@@ -237,6 +241,7 @@ def test_other_bad_images(backend: ForwardBackend) -> None:
     refuse(backend, [{"path": "", "sha256": "0" * 64}], r"null or")
     refuse(backend, [ok | {"sha256": "A" * 64}], r"null or")
     refuse(backend, [3], r"null or")
+    refuse(backend, [{"path": "img/a\0.png", "sha256": "0" * 64}], r"null or")
     refuse(backend, [ok, ok], r"one entry per prompt", GEN)
 
 
@@ -248,20 +253,30 @@ def test_too_many_images(
     refuse(backend, [ok, ok], "more than 1 images", TF | {"texts": ["w1", "w3"]})
     big = put(backend, "big.png", png(b"x" * 100))
     monkeypatch.setattr(forward, "MAX_IMAGE_BYTES", 50)
-    refuse(backend, [big], "is over 50 bytes")
+    refuse(backend, [big], FIXED)
 
 
-def test_errors_show_the_relative_path_only(backend: ForwardBackend) -> None:
-    pin = put(backend, "ok.png", png(b"ok"))
-    with pytest.raises(BadRequest) as e:
-        check_request(
-            TF | {"images": [pin | {"sha256": "0" * 64}]},
-            backend,
-            backend.store,
-            max_new_tokens=CAP,
-        )
-    assert str(backend.run_dir) not in str(e.value)
-    assert "img/ok.png" in str(e.value)
+def test_errors_leak_neither_paths_nor_hashes(backend: ForwardBackend) -> None:
+    ok = put(backend, "ok.png", png(b"ok"))
+    other = "f" * 64
+    (backend.run_dir / "run.json").write_text("{}")
+    bad = [
+        ok | {"sha256": other},  # sha mismatch
+        {"path": "run.json", "sha256": other},  # a file that is not an image
+        {"path": "img/none.png", "sha256": other},  # missing
+        {"path": "img", "sha256": other},  # not a file
+    ]
+    messages = set()
+    for pin in bad:
+        with pytest.raises(BadRequest) as e:
+            check_request(
+                TF | {"images": [pin]}, backend, backend.store, max_new_tokens=CAP
+            )
+        msg = str(e.value)
+        messages.add(msg)
+        assert str(backend.run_dir) not in msg
+        assert not re.search(r"[0-9a-f]{64}", msg)
+    assert len(messages) == 1  # existence and hash are not an oracle
 
 
 def test_no_processor_is_refused(
