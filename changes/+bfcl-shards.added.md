@@ -1,0 +1,1 @@
+`gen` runs a `bfcl` arm over chosen `categories`, a `run_ids` file or one `shard` (`--run-ids`, `--shard i/n`), and `eval --strata prefix` adds a row per BFCL category and reports the tool calls a server returned as text (parse loss) when comparing task records.

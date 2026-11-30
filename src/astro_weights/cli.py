@@ -5,9 +5,10 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -45,7 +46,14 @@ from astro_weights.eval import (
     read_header,
     read_jsonl,
 )
-from astro_weights.eval.arm_config import ArmConfig, load_arm_config, load_items
+from astro_weights.eval.arm_config import (
+    ArmConfig,
+    load_arm_config,
+    load_items,
+    parse_shard,
+    read_run_ids,
+    select_tasks,
+)
 from astro_weights.eval.gate import K_TEST, SCREENED_OUT
 from astro_weights.eval.gate_config import (
     REPORT_ARMS,
@@ -62,6 +70,7 @@ from astro_weights.eval.seal import (
     seal_salt,
 )
 from astro_weights.eval.splits import Split, SplitManifest
+from astro_weights.eval.tasks import compare_tasks, format_tasks, parse_loss, read_tasks
 from astro_weights.export import (
     load_peft,
     model_card,
@@ -329,9 +338,14 @@ def _eval(
     as_json: bool,
     arm_keys: list[str] | None = None,
     split: _SplitArgs | None = None,
+    strata: str | None = None,
 ) -> int:
     if not ignore_header and (code := _check_run_headers(base, edit, arm_keys or [])):
         return code
+    if _is_task_file(base):
+        if floor or split is not None:
+            return _error("--floor and --split are not for task records")
+        return _eval_tasks(base, edit, boot, seed, strata, as_json)
     arms = [_read_arm(p) for p in (base, edit, *(floor or ()))]
     if any(a is None for a in arms):
         return 2
@@ -343,7 +357,13 @@ def _eval(
             return checked
         seal = checked
     try:
-        result = compare(arms[0] or [], arms[1] or [], n_boot=boot, seed=seed)
+        result = compare(
+            arms[0] or [],
+            arms[1] or [],
+            n_boot=boot,
+            seed=seed,
+            strata=_strata({r.item_id for a in arms[:2] for r in a or []}, strata),
+        )
         floor_result = (
             compare(arms[2] or [], arms[3] or [], n_boot=boot, seed=seed)
             if floor
@@ -368,6 +388,61 @@ def _eval(
         )
     else:
         print(format_report(result, floor_result))
+    return 0
+
+
+def _strata(ids: Iterable[str], how: str | None) -> dict[str, str] | None:
+    """`--strata prefix`: a BFCL task id without its trailing `_<digits>` is its category."""
+    return None if how is None else {i: re.sub(r"_[0-9]+$", "", i) for i in ids}
+
+
+def _is_task_file(path: Path) -> bool:
+    """True when the first record of `path` has a `task_id` (a task record, not a Record)."""
+    try:
+        with path.open(encoding="utf-8") as f:
+            line = next((ln for ln in f if ln.strip()), "")
+        return "task_id" in json.loads(line)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _loss_text(name: str, lost: int, n: int) -> str:
+    return f"{name} {lost}/{n} ({100 * lost / n if n else 0:.2f}%)"
+
+
+def _eval_tasks(
+    base: Path, edit: Path, boot: int, seed: int, strata: str | None, as_json: bool
+) -> int:
+    try:
+        b, e = read_tasks(base), read_tasks(edit)
+        cmp = compare_tasks(
+            b,
+            e,
+            n_boot=boot,
+            seed=seed,
+            strata=_strata({t.task_id for t in (*b, *e)}, strata),
+        )
+    except (ValueError, OSError) as err:
+        return _error(str(err))
+    loss = {"base": parse_loss(b), "edit": parse_loss(e)}
+    if as_json:
+        _emit(
+            {
+                **asdict(cmp),
+                "parse_loss": {
+                    k: {"lost": v[0], "assistant_turns": v[1]} for k, v in loss.items()
+                },
+            }
+        )
+        return 0
+    print(format_tasks(cmp))
+    for s in cmp.pass_rate.strata:
+        print(
+            f"stratum {s.stratum}: n={s.n_items}  base={s.mean_base:.4f}  "
+            f"edit={s.mean_edit:.4f}  diff={s.diff:+.4f}  "
+            f"95% CI [{s.ci95[0]:+.4f}, {s.ci95[1]:+.4f}]"
+        )
+    print("parse loss: " + "  ".join(_loss_text(k, *v) for k, v in loss.items()))
     return 0
 
 
@@ -1229,7 +1304,13 @@ def _plan_bfcl(cfg: ArmConfig, resume: bool) -> _GenPlan:
     assert cfg.bfcl_root is not None
     out = cfg.out
     key = _api_key(cfg)
-    tasks = load_bfcl(cfg.bfcl_root)
+    # `categories` goes to the loader only when not its default, as the loader before
+    # w2-b1 has no such argument
+    kw: dict[str, Any] = {}
+    if cfg.categories != ("multi_turn_base",):
+        kw["categories"] = cfg.categories
+    run_ids = None if cfg.run_ids is None else read_run_ids(cfg.run_ids)
+    tasks = select_tasks(load_bfcl(cfg.bfcl_root, **kw), run_ids, cfg.shard)
     spy = _Spy()
 
     def run() -> int:
@@ -1248,10 +1329,22 @@ def _plan_bfcl(cfg: ArmConfig, resume: bool) -> _GenPlan:
     return _GenPlan((out,), (out,), len(tasks) * cfg.trials, run, spy)
 
 
-def _gen(config: Path, resume: bool, as_json: bool) -> int:
+def _gen(
+    config: Path,
+    resume: bool,
+    as_json: bool,
+    run_ids: Path | None = None,
+    shard: str | None = None,
+) -> int:
     planners = {"http": _plan_http, "suites": _plan_suites, "bfcl": _plan_bfcl}
     try:
         cfg = load_arm_config(config)
+        if (run_ids or shard) and cfg.kind != "bfcl":
+            raise ValueError("--run-ids and --shard are for a bfcl arm")
+        if run_ids:
+            cfg = replace(cfg, run_ids=run_ids)
+        if shard:
+            cfg = replace(cfg, shard=parse_shard(shard))
         plan = planners[cfg.kind](cfg, resume)
         if not resume and (
             old := [p for p in plan.paths if p.exists() and p.stat().st_size]
@@ -1350,6 +1443,12 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("A.jsonl", "B.jsonl"),
         type=Path,
         help="two runs of the base arm, to measure the noise floor",
+    )
+    p.add_argument(
+        "--strata",
+        choices=("prefix",),
+        help="one row per stratum; prefix: the task id without its trailing _<digits> "
+        "(a BFCL category)",
     )
     p.add_argument(
         "--ignore-header",
@@ -1530,6 +1629,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="go on with the records already written; a changed setting is refused",
     )
+    p.add_argument(
+        "--run-ids",
+        metavar="FILE",
+        type=Path,
+        help="bfcl: run only the task ids in FILE (JSON list or one per line)",
+    )
+    p.add_argument(
+        "--shard", metavar="i/n", help="bfcl: run shard i of n of the selected tasks"
+    )
     _json_flag(p)
     p = sub.add_parser(
         "self-test",
@@ -1563,6 +1671,7 @@ def main(argv: list[str] | None = None) -> int:
             args.json,
             args.arm_keys,
             split,
+            args.strata,
         )
     if args.command == "build":
         return _build(
@@ -1588,7 +1697,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "gate":
         return _gate(args.config, args.json, args.unseal, args.out)
     if args.command == "gen":
-        return _gen(args.config, args.resume, args.json)
+        return _gen(args.config, args.resume, args.json, args.run_ids, args.shard)
     if args.command == "mcp":
         return _mcp(args.run_dir, args.unsafe_kernel)
     if args.command == "run":

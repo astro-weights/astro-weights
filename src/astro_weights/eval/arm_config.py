@@ -8,15 +8,25 @@ docs/reference/cli.md.
 """
 
 import json
+import re
 import tomllib
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from astro_weights.eval.splits import SPLITS, SplitManifest
 
-__all__ = ["GRADERS", "KINDS", "ArmConfig", "load_arm_config", "load_items"]
+__all__ = [
+    "GRADERS",
+    "KINDS",
+    "ArmConfig",
+    "load_arm_config",
+    "load_items",
+    "parse_shard",
+    "read_run_ids",
+    "select_tasks",
+]
 
 KINDS = ("http", "suites", "bfcl")
 GRADERS = ("exact", "math", "choice")
@@ -65,6 +75,9 @@ _KEYS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "max_steps_per_turn",
             "serving_flags",
             "model_id",
+            "categories",
+            "run_ids",
+            "shard",
         ),
     ),
 }
@@ -75,7 +88,8 @@ class ArmConfig:
     """One arm: `kind` says which runner; the fields are that runner's arguments.
 
     `out` is the records file (`http`, `bfcl`), `out_dir` the suites directory.
-    `k` is the number of seeds of an `http` run (see `load_arm_config`).
+    `k` is the number of seeds of an `http` run (see `load_arm_config`). `shard` is
+    (i, n) of a `bfcl` arm; `run_ids` is the file of task ids it keeps.
     """
 
     kind: str
@@ -98,6 +112,9 @@ class ArmConfig:
     bfcl_root: Path | None = None
     trials: int = 1
     max_steps_per_turn: int = 20
+    categories: tuple[str, ...] = ("multi_turn_base",)
+    run_ids: Path | None = None
+    shard: tuple[int, int] | None = None
     seed: int = 0
     api_key_env: str | None = None
     timeout: float = 120.0
@@ -158,6 +175,66 @@ def _str_table(raw: Mapping[str, Any], key: str) -> dict[str, str] | None:
     return t
 
 
+def _categories(raw: Mapping[str, Any]) -> tuple[str, ...]:
+    v = raw["categories"]
+    if (
+        not isinstance(v, list)
+        or not v
+        or not all(isinstance(n, str) and n for n in v)
+        or len(set(v)) != len(v)
+    ):
+        raise ValueError("categories: must be a non-empty list of distinct names")
+    return tuple(v)
+
+
+def parse_shard(text: str) -> tuple[int, int]:
+    """ "i/n" as (i, n); ValueError unless n >= 1 and 0 <= i < n."""
+    m = re.fullmatch(r"([0-9]+)/([0-9]+)", text.strip())
+    if m is None or not 0 <= int(m[1]) < int(m[2]):
+        raise ValueError(f"shard: {text!r} is not i/n with 0 <= i < n")
+    return int(m[1]), int(m[2])
+
+
+def read_run_ids(path: str | Path) -> list[str]:
+    """Task ids from a JSON list of strings, or a file with one id per line."""
+    text = Path(path).read_text(encoding="utf-8")
+    if text.lstrip().startswith("["):
+        ids = json.loads(text)
+        if not all(isinstance(i, str) for i in ids):
+            raise ValueError(f"{path}: must be a JSON list of strings")
+    else:
+        ids = [line.strip() for line in text.splitlines() if line.strip()]
+    return list(dict.fromkeys(ids))
+
+
+class _HasTaskId(Protocol):
+    @property
+    def task_id(self) -> str: ...
+
+
+def select_tasks[T: _HasTaskId](
+    tasks: Sequence[T], run_ids: Sequence[str] | None, shard: tuple[int, int] | None
+) -> list[T]:
+    """Keep the tasks named in `run_ids`, then shard `i` of `n`: the tasks in sorted id
+    order whose index is `i` mod `n`. Shards are disjoint and together the selection.
+    ValueError for an id no task has, or when nothing is left."""
+    picked = list(tasks)
+    if run_ids is not None:
+        known = {t.task_id for t in tasks}
+        if unknown := [i for i in run_ids if i not in known]:
+            raise ValueError(
+                f"run_ids: no task {unknown[0]!r} ({len(unknown)} unknown)"
+            )
+        want = set(run_ids)
+        picked = [t for t in picked if t.task_id in want]
+    if shard is not None:
+        i, n = shard
+        picked = sorted(picked, key=lambda t: t.task_id)[i::n]
+    if not picked:
+        raise ValueError("no tasks selected (run_ids and shard leave none)")
+    return picked
+
+
 def _names(raw: Mapping[str, Any]) -> tuple[str, ...]:
     v = raw["suites"]
     if (
@@ -173,7 +250,9 @@ def _names(raw: Mapping[str, Any]) -> tuple[str, ...]:
 def _fields(raw: Mapping[str, Any], root: Path) -> dict[str, Any]:
     """The keys `kind` takes, as `ArmConfig` fields, paths joined to `root`."""
     out: dict[str, Any] = {}
-    for key in ("out", "out_dir", "items", "manifest", "cache_dir", "bfcl_root"):
+    for key in (
+        "out", "out_dir", "items", "manifest", "cache_dir", "bfcl_root", "run_ids"
+    ):  # fmt: skip
         if key in raw:
             out[key] = root / _str(raw, key)
     for key in ("api_key_env", "model_id", "system", "split"):
@@ -183,6 +262,10 @@ def _fields(raw: Mapping[str, Any], root: Path) -> dict[str, Any]:
         out["grader"] = _str(raw, "grader")
     if "suites" in raw:
         out["suites"] = _names(raw)
+    if "categories" in raw:
+        out["categories"] = _categories(raw)
+    if "shard" in raw:
+        out["shard"] = parse_shard(_str(raw, "shard"))
     if "suite_paths" in raw:
         out["suite_paths"] = {
             k: root / v for k, v in (_str_table(raw, "suite_paths") or {}).items()

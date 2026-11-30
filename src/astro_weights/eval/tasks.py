@@ -328,3 +328,39 @@ def format_tasks(cmp: TaskComparison) -> str:
             f"WARNING: only {p.n_items} tasks (<100); intervals are unreliable"
         )
     return "\n".join(lines)
+
+
+_MARKERS = ("<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>")
+
+
+def _has_call_text(text: str) -> bool:
+    """A tool-call marker, or a JSON object with "name" and "arguments"/"parameters"."""
+    if any(m in text for m in _MARKERS):
+        return True
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch == "{":
+            try:
+                obj, _ = dec.raw_decode(text, i)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and "name" in obj and (
+                "arguments" in obj or "parameters" in obj
+            ):  # fmt: skip
+                return True
+    return False
+
+
+def parse_loss(records: Iterable[TaskRecord]) -> tuple[int, int]:
+    """(lost, assistant_turns): assistant turns with no tool call whose text looks like one.
+
+    A server whose tool-call parser misses a call returns it as text; the task then ends
+    early and counts as a failure of the model. Counts only; it does not repair or judge.
+    """
+    lost = total = 0
+    for r in records:
+        for t in r.turns:
+            if t.role == "assistant":
+                total += 1
+                lost += not t.tool_calls and _has_call_text(t.text)
+    return lost, total
