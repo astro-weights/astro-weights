@@ -1,0 +1,1 @@
+`chartnet_summary` is graded by `csv_recall` (`eval.csv_recall`, stdlib): the share of the gold CSV's labels and numbers the summary mentions, a proxy rather than a summary-quality score. Charts whose gold CSV has no cell are left out of its sample.
