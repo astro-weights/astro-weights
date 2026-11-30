@@ -680,13 +680,14 @@ def test_bfcl_categories_reach_the_loader(
 
     def loader(root: Path, **kw: Any) -> Any:
         seen.append(kw)
-        return real(root)  # loader before w2-b1 takes no categories
+        return real(root, **kw)
 
     monkeypatch.setattr(bfcl, "load_bfcl", loader)
     with serve(lambda _b: ok("done")) as (url, _state):
         cats = ["multi_turn_base", "multi_turn_miss_func"]
         gen(_bfcl_cfg(tmp_path, url, categories=cats), capsys=capsys)
     assert seen == [{"categories": tuple(cats)}]
+    assert len(_done_ids(tmp_path / "b.jsonl")) > len(bfcl.load_bfcl(bfcl_root))
 
 
 def test_bfcl_bad_root_exits_2(
