@@ -26,6 +26,8 @@ def granite(tmp_path_factory: pytest.TempPathFactory) -> Path:
     from mcp_tiny_hf import QWEN_TEXT, save_tiny_model
 
     transformers: Any = import_module("transformers")
+    if not hasattr(transformers, "Granite4VisionConfig"):  # transformers < 5.8.1
+        pytest.skip("transformers has no Granite4Vision")
     directory = save_tiny_model(tmp_path_factory.mktemp("granite"))  # tokenizer only
     for f in directory.glob("*.safetensors"):
         f.unlink()
