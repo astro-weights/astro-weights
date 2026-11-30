@@ -207,3 +207,16 @@ def test_cli_missing_key_env_exit_2(
 
 def test_cli_bad_url_exit_2() -> None:
     assert main(["self-test", "--base-url", "ftp://x", "--model", "m"]) == 2
+
+
+def test_env_key_never_shows_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from astro_weights.runners.endpoint import _env_key
+    from astro_weights.runners.suites_run import HttpBackend
+
+    assert _env_key(None) is None
+    monkeypatch.setenv("AW_SECRET_KEY", "sk-live-123")
+    assert _env_key("AW_SECRET_KEY") == "sk-live-123"
+    monkeypatch.setenv("AW_SECRET_KEY", "")
+    with pytest.raises(ValueError, match=r"^\$AW_SECRET_KEY is not set$"):
+        _env_key("AW_SECRET_KEY")
+    assert "sk-live-123" not in repr(HttpBackend("http://x", "m", "sk-live-123"))

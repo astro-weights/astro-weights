@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import re
 import secrets
 import sys
@@ -1282,12 +1281,9 @@ def _whole_lines(paths: tuple[Path, ...]) -> int:
 
 
 def _api_key(cfg: ArmConfig) -> str | None:
-    if cfg.api_key_env is None:
-        return None
-    key = os.environ.get(cfg.api_key_env)
-    if not key:
-        raise ValueError(f"${cfg.api_key_env} is not set")
-    return key
+    from astro_weights.runners.endpoint import _env_key
+
+    return _env_key(cfg.api_key_env)
 
 
 def _grader(name: str) -> Callable[[str, str], bool]:
@@ -1482,13 +1478,10 @@ def _gen(
 def _self_test(
     base_url: str, model: str, prompt: str, key_env: str | None, as_json: bool
 ) -> int:
-    from astro_weights.runners.endpoint import self_test_http
+    from astro_weights.runners.endpoint import _env_key, self_test_http
 
-    key = os.environ.get(key_env) if key_env else None
-    if key_env and not key:
-        return _error(f"${key_env} is not set")
     try:
-        r = self_test_http(base_url, model, prompt, api_key=key)
+        r = self_test_http(base_url, model, prompt, api_key=_env_key(key_env))
     except (ValueError, RuntimeError) as e:
         return _error(str(e))
     if as_json:

@@ -11,7 +11,6 @@ dollars are 0. The API key is read from the environment variable named by
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -178,11 +177,8 @@ def main(argv: list[str] | None = None) -> int:
     if not (args.run_dir / "run.json").is_file():
         print(f"error: {args.run_dir / 'run.json'} not found", file=sys.stderr)
         return 2
-    key = os.environ.get(args.api_key_env) if args.api_key_env else None
-    if args.api_key_env and not key:
-        print(f"error: ${args.api_key_env} is not set", file=sys.stderr)
-        return 2
     try:
+        key = endpoint._env_key(args.api_key_env)
         chat = make_chat(args.base_url, args.model, key, args.temperature)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

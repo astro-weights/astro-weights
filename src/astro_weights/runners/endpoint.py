@@ -57,6 +57,19 @@ def _check_key(api_key: str | None) -> None:
         )
 
 
+def _env_key(var: str | None) -> str | None:
+    """The API key held in environment variable `var` (None when `var` is None).
+
+    Raises ValueError naming the variable, never its value, when it is unset or empty.
+    """
+    if var is None:
+        return None
+    key = os.environ.get(var)
+    if not key:
+        raise ValueError(f"${var} is not set")
+    return key
+
+
 def _scrub(text: str, api_key: str | None) -> str:
     return text.replace(api_key, "***") if api_key else text
 
