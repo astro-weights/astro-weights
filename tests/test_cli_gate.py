@@ -630,7 +630,9 @@ def _cap_some(path: Path, n: int) -> None:
 
 
 def _set_guard(cfg: Path, limit: float) -> None:
-    cfg.write_text(f"max_cap_hit = {limit}\n" + cfg.read_text())
+    cfg.write_text(
+        cfg.read_text().replace("max_cap_hit = 1.0\n", f"max_cap_hit = {limit}\n")
+    )
 
 
 def test_cap_hit_is_reported_and_kept_in_the_verdict(
@@ -639,7 +641,7 @@ def test_cap_hit_is_reported_and_kept_in_the_verdict(
     cfg = build()
     _cap_some(cfg.parent / "test" / "edit.jsonl", 4)
     code, out, _ = gate(cfg, capsys=capsys)
-    assert code == 0  # no key, no refusal
+    assert code == 0  # max_cap_hit = 1.0, no refusal
     assert "cap-hit share (max_new_tokens 256 in the confirm base header):" in out
     assert "  confirm: base=0.0%  edit=0.0%  controls max=" in out
     assert "  suite.gsm8k: base=0.0%  edit=0.0%" in out
@@ -698,8 +700,17 @@ def test_cap_hit_guard_at_the_limit_passes(
 @pytest.mark.parametrize("bad", ["-0.1", "1.5", "true", '"0.01"'])
 def test_cap_hit_guard_value_is_checked(build: Build, bad: str) -> None:
     cfg = build()
-    cfg.write_text(f"max_cap_hit = {bad}\n" + cfg.read_text())
+    cfg.write_text(
+        cfg.read_text().replace("max_cap_hit = 1.0\n", f"max_cap_hit = {bad}\n")
+    )
     with pytest.raises(ValueError, match="max_cap_hit"):
+        load_gate_config(cfg)
+
+
+def test_cap_hit_guard_key_is_required(build: Build) -> None:
+    cfg = build()
+    cfg.write_text(cfg.read_text().replace("max_cap_hit = 1.0\n", ""))
+    with pytest.raises(ValueError, match=r"missing keys \['max_cap_hit'\]"):
         load_gate_config(cfg)
 
 

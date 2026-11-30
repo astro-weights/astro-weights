@@ -345,6 +345,7 @@ screens = "screens.json"
 run_record = "record.jsonl"
 manifest = "splits.json"
 boot = 2000
+max_cap_hit = 0.01
 
 [confirm]
 base = "confirm/base.jsonl"
@@ -417,7 +418,7 @@ Stage 2 (selection on confirm) happens in the agent run, so the report has no st
 
 ### Cap-hit guard
 
-An answer cut at `max_new_tokens` has no final answer, so it is graded wrong and its tokens stop at the cap: a cap that bites hides both accuracy and token changes. The report prints one cap-hit line per set of arms under the cap from the confirm base header (`cap unknown` when that header has no `max_new_tokens`), and `verdict.json` keeps the shares. Set `max_cap_hit` in `GATE.toml` (a share in [0, 1], for example `max_cap_hit = 0.01`) to refuse the gate when any arm the gate reads is above it: confirm base, edit and controls, each `[confirm.side.NAME]` table's arms (not `accuracy`, which uses the confirm records), test base, edit and report arms (all K records), and each regression suite's base and edit. The refusal names the arms and shares, exits 2 and writes no verdict; the test check runs before the seal, so a refused run never spends the test split. Raise `max_new_tokens` and rerun those arms. Without the key nothing is refused.
+An answer cut at `max_new_tokens` has no final answer, so it is graded wrong and its tokens stop at the cap: a cap that bites hides both accuracy and token changes. The report prints one cap-hit line per set of arms under the cap from the confirm base header (`cap unknown` when that header has no `max_new_tokens`), and `verdict.json` keeps the shares. `max_cap_hit` in `GATE.toml` is required (a share in [0, 1], for example `max_cap_hit = 0.01`; a missing key is an error naming it). The gate refuses when any arm the gate reads is above it: confirm base, edit and controls, each `[confirm.side.NAME]` table's arms (not `accuracy`, which uses the confirm records), test base, edit and report arms (all K records), and each regression suite's base and edit. The refusal names the arms and shares, exits 2 and writes no verdict; the test check runs before the seal, so a refused run never spends the test split. Raise `max_new_tokens` and rerun those arms. `max_cap_hit = 1.0` turns the refusal off.
 
 The test split is now sealed for this edit. A second run is refused and seals nothing:
 
