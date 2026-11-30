@@ -394,7 +394,7 @@ def test_run_suites_passes_limit_as_sample_and_sends_the_image(
     parts = seen[-1]["messages"][-1]["content"]
     assert [p["type"] for p in parts] == ["image_url", "text"]
     assert parts[1]["text"] == "<chart2csv>"
-    with pytest.raises(ValueError, match="pass n"):
+    with pytest.raises(ValueError, match="pass limit"):
         run_suites(
             ["chartnet_csv"], "b2", tmp_path / "out",
             backend=HttpBackend("http://127.0.0.1:1", "m"), max_new_tokens=8,
@@ -402,7 +402,7 @@ def test_run_suites_passes_limit_as_sample_and_sends_the_image(
         )  # fmt: skip
     with pytest.raises(ValueError, match="no grader yet"):  # before any request
         run_suites(
-            ["chartnet_summary"], "b3", tmp_path / "out",
+            ["gsm8k", "chartnet_summary"], "b3", tmp_path / "out",
             backend=HttpBackend("http://127.0.0.1:1", "m"), max_new_tokens=8, limit=1,
             suite_paths={"chartnet_summary": f}, cache_dir=tmp_path / "c",
         )  # fmt: skip

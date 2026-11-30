@@ -128,7 +128,8 @@ def run_suites(
     pin: a wrong file raises `ValueError` before anything is generated). Decoding
     is greedy, one request or sequence per item. `limit` keeps the first N items
     in pinned order and is recorded in the header: for a smoke run, never for a
-    verdict.
+    verdict. For the image suites (chartnet_csv, chartnet_summary, varex) `limit` is
+    instead the size of a seeded sample (seed 0); chartnet_* require it.
 
     Generation uses a placeholder scorer, because the generate step scores with
     `(gold, output)` and IFEval needs the whole item. Once every item has a
@@ -154,10 +155,13 @@ def run_suites(
         isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
     ):
         raise ValueError(f"limit must be an int >= 1 or None, got {limit!r}")
+    if limit is None and (need := [n for n in names if n.startswith("chartnet_")]):
+        raise ValueError(f"{need} sample from a 10,000-row shard: pass limit")
+    graders = {n: suite_grader(n) for n in names}  # before any request: some have none
     paths = suite_paths or {}
     out: dict[str, Path] = {}
     for name in names:
-        grade = suite_grader(name)  # before any request: a suite may have none
+        grade = graders[name]
         data = load_suite(
             name,
             paths.get(name),
