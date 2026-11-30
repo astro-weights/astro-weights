@@ -459,10 +459,13 @@ def _eval_tasks(
     return 0
 
 
+_SHARD_KEYS = ("shard", "tasks", "selection")  # per-shard header keys, dropped on join
+
+
 def _join(out: Path, shards: list[Path], as_json: bool) -> int:
     """Join the shard files of one arm into `out`, with the header they agree on."""
-    if out.exists():
-        return _error(f"{out} already exists")
+    if out.exists() or header_path(out).exists():
+        return _error(f"{out} or its header already exists")
     try:
         got: dict[int, list[TaskRecord]] = {}
         first: dict[str, Any] | None = None
@@ -471,7 +474,11 @@ def _join(out: Path, shards: list[Path], as_json: bool) -> int:
         infra = {"retries": 0, "failed": 0}
         for p in shards:
             h = read_header(header_path(p))
-            i, n_p = parse_shard(str(h.get("shard")))
+            try:
+                i, n_p = parse_shard(str(h["shard"]))
+                want = int(h["tasks"]) * int(h.get("k", 1))
+            except (KeyError, TypeError, ValueError) as e:
+                raise ValueError(f"{p}: not a shard file from gen ({e})") from None
             if first is None:
                 first, n = h, n_p
             if n_p != n:
@@ -479,7 +486,7 @@ def _join(out: Path, shards: list[Path], as_json: bool) -> int:
             if i in got:
                 raise ValueError(f"{p}: shard {i}/{n} is given twice")
             try:
-                check_headers(first, h, ignore=("shard",))
+                check_headers(first, h, ignore=_SHARD_KEYS[:2])
             except ValueError as e:
                 raise ValueError(f"{p} vs {shards[0]}: {e}") from None
             got[i] = read_tasks(p)
@@ -487,16 +494,23 @@ def _join(out: Path, shards: list[Path], as_json: bool) -> int:
                 if (r.task_id, r.trial) in seen:
                     raise ValueError(f"{p}: {r.task_id!r} trial {r.trial} repeats")
                 seen.add((r.task_id, r.trial))
+            if len(got[i]) != want:
+                raise ValueError(
+                    f"{p}: {len(got[i])} records, header says {want} (unfinished? "
+                    "gen --resume it)"
+                )
             for k in infra:
                 infra[k] += int((h.get("infra_errors") or {}).get(k, 0))
         if missing := sorted(set(range(n)) - got.keys()):
             raise ValueError(f"shard(s) {missing} of {n} missing")
-        header = {k: v for k, v in (first or {}).items() if k != "shard"}
+        header = {k: v for k, v in (first or {}).items() if k not in _SHARD_KEYS}
         if "infra_errors" in header:
             header["infra_errors"] = infra
         out.parent.mkdir(parents=True, exist_ok=True)
+        write_header(
+            header_path(out), header
+        )  # first: a crash never leaves records without one
         write_tasks(out, [r for i in sorted(got) for r in got[i]])
-        write_header(header_path(out), header)
     except (ValueError, OSError) as e:
         return _error(str(e))
     if as_json:
@@ -1368,9 +1382,14 @@ def _plan_bfcl(cfg: ArmConfig, resume: bool) -> _GenPlan:
         out = out.with_name(f"{out.stem}.shard{i}of{n}{out.suffix}")
     key = _api_key(cfg)
     run_ids = None if cfg.run_ids is None else read_run_ids(cfg.run_ids)
-    tasks = select_tasks(
-        load_bfcl(cfg.bfcl_root, categories=cfg.categories), run_ids, cfg.shard
+    picked = select_tasks(
+        load_bfcl(cfg.bfcl_root, categories=cfg.categories), run_ids, None
     )
+    tasks = select_tasks(picked, None, cfg.shard)
+    # names the whole selection, so `join` refuses shards of different selections
+    selection = hashlib.sha256(
+        json.dumps(sorted(t.task_id for t in picked)).encode()
+    ).hexdigest()
     spy = _Spy()
 
     def run() -> int:
@@ -1378,6 +1397,8 @@ def _plan_bfcl(cfg: ArmConfig, resume: bool) -> _GenPlan:
         header = _header_for(cfg, key, cfg.seed, cfg.trials)  # k = trials, as K = 4
         if cfg.shard is not None:
             header["shard"] = "{}/{}".format(*cfg.shard)
+            header["tasks"] = len(tasks)
+            header["selection"] = selection
         with _watch(spy):
             got = run_bfcl(
                 tasks, cfg.base_url, cfg.model, cfg.arm, trials=cfg.trials,

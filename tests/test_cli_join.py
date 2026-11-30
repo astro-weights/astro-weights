@@ -24,7 +24,9 @@ def _shards(tmp: Path, arm: str, n: int = 3, **over: Any) -> list[Path]:
     for i in range(n):
         p = tmp / f"{arm}.shard{i}of{n}.jsonl"
         write_tasks(p, [_rec(arm, t) for t in sorted(IDS)[i::n]])
-        write_header(header_path(p), {**HEADER, "shard": f"{i}/{n}", **over})
+        n_tasks = len(sorted(IDS)[i::n])
+        meta = {"shard": f"{i}/{n}", "tasks": n_tasks, "selection": "s"}
+        write_header(header_path(p), {**HEADER, **meta, **over})
         paths.append(p)
     return paths
 
@@ -52,7 +54,8 @@ def test_join_refuses_other_settings(
 ) -> None:
     shards = _shards(tmp_path, "base")
     write_header(
-        header_path(shards[1]), {**HEADER, "max_new_tokens": 256, "shard": "1/3"}
+        header_path(shards[1]),
+        {**read_header(header_path(shards[1])), "max_new_tokens": 256},
     )
     assert main(["join", str(tmp_path / "o.jsonl"), *map(str, shards)]) == 2
     err = capsys.readouterr().err
@@ -88,6 +91,29 @@ def test_join_refuses_repeated_task_and_missing_header(
     header_path(s[1]).unlink()
     assert main(["join", out, *map(str, s)]) == 2
     assert "shard1of2.header.json" in capsys.readouterr().err
+
+
+def test_join_refuses_unfinished_unsharded_and_other_selection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s = _shards(tmp_path, "base", n=2)
+    out = str(tmp_path / "o.jsonl")
+    lines = s[1].read_text().splitlines(keepends=True)
+    s[1].write_text("".join(lines[:-1]))  # killed gen, not resumed
+    assert main(["join", out, *map(str, s)]) == 2
+    assert "unfinished" in capsys.readouterr().err
+    (tmp_path / "x").mkdir()
+    s = _shards(tmp_path / "x", "base", n=2)
+    h = read_header(header_path(s[1]))
+    write_header(header_path(s[1]), {**h, "selection": "other"})
+    assert main(["join", out, *map(str, s)]) == 2
+    assert "selection" in capsys.readouterr().err
+    plain = tmp_path / "plain.jsonl"
+    write_tasks(plain, [_rec("base", "cat_a_0")])
+    write_header(header_path(plain), HEADER)
+    assert main(["join", out, str(plain)]) == 2
+    assert "plain.jsonl: not a shard file" in capsys.readouterr().err
+    assert not Path(out).exists()
 
 
 def test_eval_refuses_task_records_against_item_records(
