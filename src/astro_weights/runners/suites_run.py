@@ -9,6 +9,7 @@ HTTP backend needs no extra.
 """
 
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -101,6 +102,22 @@ def _header(
     )  # fmt: skip
 
 
+def _score(grade: Any, name: str, item: Mapping[str, Any], output: str) -> float:
+    """The grader's score; 0.0 with a warning on stderr when the grader raises.
+
+    One model output the grader cannot handle must not lose the whole arm.
+    """
+    try:
+        return float(grade(item, output))
+    except Exception as e:  # noqa: BLE001  any grader bug: score, warn, keep the arm
+        print(
+            f"warning: {name} item {item.get('item_id')!r}: grader raised "
+            f"{type(e).__name__}: {e}; scored 0.0",
+            file=sys.stderr,
+        )
+        return 0.0
+
+
 def run_suites(
     names: Sequence[str],
     arm: str,
@@ -184,7 +201,7 @@ def run_suites(
             backend, items, arm, path, header, max_new_tokens, seed, resume, system
         )
         graded = [
-            replace(r, score=float(grade(item, r.output)))
+            replace(r, score=_score(grade, name, item, r.output))
             for item, r in zip(items, records, strict=True)
         ]
         tmp = path.with_name(path.name + ".tmp")

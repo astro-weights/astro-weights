@@ -443,3 +443,16 @@ def test_hf_backend_hands_its_processor_to_the_runner(
         )  # fmt: skip
     assert seen["processor"] is proc
     assert seen["n_items"] == 2
+
+
+def test_grader_error_scores_zero_and_warns(capsys: pytest.CaptureFixture[str]) -> None:
+    from astro_weights.runners.suites_run import _score
+
+    def boom(item: Any, output: str) -> float:
+        raise OverflowError("too big")
+
+    assert _score(boom, "chartnet_summary", {"item_id": "chartnet-x"}, "out") == 0.0
+    err = capsys.readouterr().err
+    assert "chartnet-x" in err
+    assert "OverflowError" in err
+    assert _score(lambda i, o: 0.25, "s", {"item_id": "y"}, "o") == 0.25
