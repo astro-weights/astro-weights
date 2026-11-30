@@ -46,3 +46,11 @@ def test_gold_cells_unique_and_typed() -> None:
     labels, numbers = gold_cells("Year,Value\n2020,$1,234\n2021,1234\n2020,\u22125\n")
     assert labels == [("year",), ("value",)]
     assert numbers == [2020.0, 1.0, 234.0, 2021.0, 1234.0, -5.0]
+
+
+def test_absurd_number_does_not_overflow() -> None:
+    # 361-digit integer with ',' groups: tolerance would be 10**360 (Research G2b crash)
+    assert csv_recall("1" + ",000" * 120, "a,1") == 0.0
+    assert (
+        csv_recall("9" * 400 + " and 1", "1") == 1.0
+    )  # inf value skipped, 1 still hits

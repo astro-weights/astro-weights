@@ -83,10 +83,11 @@ def _summary_numbers(text: str) -> list[tuple[float, float]]:
             tol = 0.5 * 10 ** -len(decimals) * scale
         elif "," in whole or word:
             zeros = len(digits) - len(digits.rstrip("0"))
-            tol = 0.5 * 10**zeros * scale
+            tol = 0.5 * float(f"1e{zeros}") * scale  # float: inf, not OverflowError
         else:
             tol = 0.5
-        out.append((value, tol))
+        if math.isfinite(value) and math.isfinite(tol):  # absurd numbers match nothing
+            out.append((value, tol))
     return out
 
 
