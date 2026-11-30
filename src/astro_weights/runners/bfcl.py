@@ -1,4 +1,7 @@
-"""BFCL `multi_turn_base` as multi-turn tasks run against an OpenAI-compatible server.
+"""BFCL multi-turn categories as tasks run against an OpenAI-compatible server.
+
+`CATEGORIES`: `multi_turn_base`, `multi_turn_miss_func`, `multi_turn_miss_param` and
+`multi_turn_long_context`, 200 tasks each.
 
 Berkeley Function-Calling Leaderboard v4, from a local checkout of
 https://github.com/ShishirPatil/gorilla (`berkeley-function-call-leaderboard/`, the
@@ -13,6 +16,8 @@ library only, except that `MathAPI` imports `mpmath` (25 of the 200 tasks).
 Scoring follows `bfcl_eval/eval_checker/multi_turn_eval/multi_turn_checker.py`
 (`multi_turn_checker`, `state_checker`, `response_checker`) and the inference loop in
 `bfcl_eval/model_handler/base_handler.py` (`inference_multi_turn_FC`); see `run_task`.
+`bfcl_eval/utils.py` (`populate_test_cases_with_predefined_functions`) holds out the
+`missed_function` docs; see `load_bfcl`.
 """
 
 import ast
@@ -25,7 +30,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 from types import ModuleType
@@ -48,8 +53,17 @@ BFCL_COMMIT = "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8"
 
 _DATA = "bfcl_eval/data"
 _SRC = "bfcl_eval/eval_checker/multi_turn_eval/func_source_code"
-_TASKS = f"{_DATA}/BFCL_v4_multi_turn_base.json"
-_ANSWERS = f"{_DATA}/possible_answer/BFCL_v4_multi_turn_base.json"
+CATEGORIES = (
+    "multi_turn_base",
+    "multi_turn_miss_func",
+    "multi_turn_miss_param",
+    "multi_turn_long_context",
+)
+# BFCL `DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC` (bfcl_eval/constants/default_prompts.py):
+# the user message of a turn where held-out functions are added.
+_ADDITIONAL_FUNCTION_PROMPT = (
+    "I have updated some more functions you can choose from. What about now?"
+)
 # class name -> (source file, function doc file); BFCL `CLASS_FILE_PATH_MAPPING` and
 # `MULTI_TURN_FUNC_DOC_FILE_MAPPING` in `bfcl_eval/constants/executable_backend_config.py`.
 _CLASSES = {
@@ -71,6 +85,12 @@ _LONG_CONTEXT_NAME = (
 PINS: dict[str, str] = {
     f"{_DATA}/BFCL_v4_multi_turn_base.json": "1a21a995d06fd6f20ba55de7bced30ef953ec35e998f502ec2ecf4d66ef1c43a",
     f"{_DATA}/possible_answer/BFCL_v4_multi_turn_base.json": "1fee67823b317571649177dd89d63969feaae4e810cc7448ee55ba797fb7c8fc",
+    f"{_DATA}/BFCL_v4_multi_turn_miss_func.json": "87d28ce10e37d864b72de85d5732eef2a867b241d6c1c99b4ae682c9e3ea921c",
+    f"{_DATA}/possible_answer/BFCL_v4_multi_turn_miss_func.json": "69e679b806d1c871b05393a4b95583bb973248e5b8d96c2d7f4ca05e29fc32e6",
+    f"{_DATA}/BFCL_v4_multi_turn_miss_param.json": "f0c66dda3795f5f53e3e1c0cc8ba0246b6761c8f58bdba8317203bf451ab8838",
+    f"{_DATA}/possible_answer/BFCL_v4_multi_turn_miss_param.json": "59c442901779e2c31c33abcd566d032e03736e5ad8069de2fe05489873046ecf",
+    f"{_DATA}/BFCL_v4_multi_turn_long_context.json": "78c3268c5cc8e97c0f4ec6c811b3b9a2bba14323b1830b7a874b06d822749324",
+    f"{_DATA}/possible_answer/BFCL_v4_multi_turn_long_context.json": "e82aa0e839c39d23c64a05834f7ae024d7c9738ec21738ecee78dc876e3d0d18",
     f"{_DATA}/multi_turn_func_doc/gorilla_file_system.json": "c4c1b741c71e2a17c97a5dc9c4a91d89978c4eaece56494d14272d5df6c650e9",
     f"{_DATA}/multi_turn_func_doc/math_api.json": "83fa31708c89442bdcf12ac4dfbe3be8663ec9183a1b1524a9fda98164bc7e0b",
     f"{_DATA}/multi_turn_func_doc/message_api.json": "4d58ea933a5d2b280d7a52366617fb47fecd333d7b0e08e724db6fa12fb5f847",
@@ -114,14 +134,17 @@ Chat = Callable[[list[dict[str, Any]], list[dict[str, Any]]], ChatReply]
 
 @dataclass(frozen=True)
 class BfclTask:
-    """One `multi_turn_base` entry.
+    """One multi-turn entry of `category`.
 
-    `turns` are the user questions, one per turn. `ground_truth` holds, per turn, the
-    calls (name, args, kwargs) that BFCL's `possible_answer` makes; a turn with none
-    is one where the model should not have to act. `tools` are the OpenAI function
-    tools of the involved classes. `prompt_hash` hashes the questions, the tools and
-    the initial config. `root` and `verify` say where the environment classes come
-    from and whether their hash is checked again when they are loaded.
+    `turns` are the user questions, one per turn (on a `holdout` turn, BFCL's default
+    additional-function prompt). `ground_truth` holds, per turn, the calls (name,
+    args, kwargs) that BFCL's `possible_answer` makes; a turn with none is one where
+    the model should not have to act. `tools` are the OpenAI function tools offered
+    from the first turn; `holdout` maps a turn index to the tools added from that turn
+    on (`missed_function`, `multi_turn_miss_func` only). `prompt_hash` hashes the
+    questions, the tools, the held-out tools and the initial config. `root` and
+    `verify` say where the environment classes come from and whether their hash is
+    checked again when they are loaded.
     """
 
     task_id: str
@@ -133,6 +156,8 @@ class BfclTask:
     ground_truth: tuple[tuple[_Call, ...], ...]
     tools: tuple[dict[str, Any], ...]
     prompt_hash: str
+    category: str = "multi_turn_base"
+    holdout: dict[int, tuple[dict[str, Any], ...]] = field(default_factory=dict)
 
 
 def _read(root: Path, rel: str, verify: bool) -> bytes:
@@ -213,74 +238,139 @@ def _parse_call(text: str, task_id: str) -> _Call:
     return node.func.id, args, kwargs
 
 
-def _check_turns(entry: dict[str, Any]) -> tuple[str, ...]:
-    questions = entry["question"]
+def _check_turns(entry: dict[str, Any], held: Mapping[int, Any]) -> tuple[str, ...]:
+    """One user message per turn; a turn in `held` has none and gets BFCL's
+    additional-function prompt (`inference_multi_turn_FC` asserts it is empty)."""
     out: list[str] = []
-    for turn in questions:
-        if (
+    for i, turn in enumerate(entry["question"]):
+        if i in held:
+            if turn:
+                raise ValueError(f"{entry['id']}: held-out turn {i} has a user message")
+            out.append(_ADDITIONAL_FUNCTION_PROMPT)
+        elif (
             not isinstance(turn, list)
             or len(turn) != 1
             or turn[0].get("role") != "user"
             or not isinstance(turn[0].get("content"), str)
         ):
             raise ValueError(f"{entry['id']}: a turn is not one user message")
-        out.append(turn[0]["content"])
+        else:
+            out.append(turn[0]["content"])
     return tuple(out)
 
 
-def load_bfcl(bfcl_root: str | Path, *, verify: bool = True) -> list[BfclTask]:
-    """The 200 `multi_turn_base` tasks of the BFCL checkout at `bfcl_root`.
+def _held_out(
+    entry: dict[str, Any], funcs: list[dict[str, Any]]
+) -> dict[int, tuple[dict[str, Any], ...]]:
+    """`missed_function` of `entry`: turn index -> docs, taken out of `funcs` in place.
+
+    As `populate_test_cases_with_predefined_functions` in `bfcl_eval/utils.py`: per
+    name the first doc of that name leaves the list. A name with no doc, or a turn
+    outside the question list, is refused (BFCL would skip it silently).
+    """
+    out: dict[int, tuple[dict[str, Any], ...]] = {}
+    for key, names in entry.get("missed_function", {}).items():
+        turn = int(key)
+        if not 0 <= turn < len(entry["question"]):
+            raise ValueError(f"{entry['id']}: missed_function turn {key} out of range")
+        docs: list[dict[str, Any]] = []
+        for name in names:
+            at = next((i for i, d in enumerate(funcs) if d["name"] == name), None)
+            if at is None:
+                raise ValueError(f"{entry['id']}: missed function {name!r} has no doc")
+            docs.append(funcs.pop(at))
+        out[turn] = tuple(_tool(d) for d in docs)
+    return out
+
+
+def load_bfcl(
+    bfcl_root: str | Path,
+    *,
+    categories: Sequence[str] = ("multi_turn_base",),
+    verify: bool = True,
+    drop_excluded: bool = False,
+) -> list[BfclTask]:
+    """The tasks of `categories` (names in `CATEGORIES`) of the BFCL checkout at `bfcl_root`.
 
     `bfcl_root` is `berkeley-function-call-leaderboard/` of a gorilla checkout at
-    `BFCL_COMMIT`. With `verify` (default) every file read, and every environment
-    source file later loaded for these tasks, must match `PINS`, else `ValueError`.
-    A task whose involved class is not one of the eight multi-turn classes, whose
-    turns are not one user message each, whose ground truth does not parse as flat
-    calls with literal arguments, or whose turn counts differ from its ground
-    truth's, raises `ValueError`.
+    `BFCL_COMMIT`. Tasks come category by category, in file order, 200 per category;
+    their ids are BFCL's (`multi_turn_miss_func_0`). With `verify` (default) every
+    file read, and every environment source file later loaded for these tasks, must
+    match `PINS`, else `ValueError`. An unknown or repeated category, a task whose
+    involved class is not one of the eight multi-turn classes, whose turns are not one
+    user message each (an empty turn is allowed only where `missed_function` names
+    it), whose `missed_function` names no function doc, whose ground truth does not
+    parse as flat calls with literal arguments, or whose turn counts differ from its
+    ground truth's, raises `ValueError`.
+
+    `drop_excluded` removes each entry's `excluded_function` from the tools offered.
+    BFCL at `BFCL_COMMIT` never reads that field (the data carries it, no code uses
+    it), so the default offers every function, as BFCL does.
     """
+    unknown = [c for c in categories if c not in CATEGORIES]
+    if unknown:
+        raise ValueError(f"unknown BFCL category {unknown[0]!r}; known: {CATEGORIES}")
+    if len(set(categories)) != len(categories):
+        raise ValueError(f"categories {tuple(categories)!r} repeats a category")
     root = Path(bfcl_root).resolve()
     if not root.is_dir():
         raise ValueError(f"bfcl_root {str(bfcl_root)!r} is not a directory")
-    entries = _jsonl(_read(root, _TASKS, verify), _TASKS)
-    answers = {
-        a["id"]: a["ground_truth"]
-        for a in _jsonl(_read(root, _ANSWERS, verify), _ANSWERS)
-    }
     docs: dict[str, list[dict[str, Any]]] = {}
     tasks: list[BfclTask] = []
-    for e in entries:
-        task_id = str(e["id"])
-        classes = tuple(e["involved_classes"])
-        unknown = [c for c in classes if c not in _CLASSES]
-        if unknown:
-            raise ValueError(f"{task_id}: unknown involved class {unknown[0]!r}")
-        if task_id not in answers:
-            raise ValueError(f"{task_id}: no possible_answer entry")
-        turns = _check_turns(e)
-        truth = tuple(
-            tuple(_parse_call(c, task_id) for c in t) for t in answers[task_id]
-        )
-        if len(truth) != len(turns):
-            raise ValueError(
-                f"{task_id}: {len(turns)} turns but {len(truth)} ground truth turns"
+    for category in categories:
+        tasks_rel = f"{_DATA}/BFCL_v4_{category}.json"
+        answers_rel = f"{_DATA}/possible_answer/BFCL_v4_{category}.json"
+        entries = _jsonl(_read(root, tasks_rel, verify), tasks_rel)
+        answers = {
+            a["id"]: a["ground_truth"]
+            for a in _jsonl(_read(root, answers_rel, verify), answers_rel)
+        }
+        for e in entries:
+            task_id = str(e["id"])
+            classes = tuple(e["involved_classes"])
+            unknown = [c for c in classes if c not in _CLASSES]
+            if unknown:
+                raise ValueError(f"{task_id}: unknown involved class {unknown[0]!r}")
+            if task_id not in answers:
+                raise ValueError(f"{task_id}: no possible_answer entry")
+            for c in classes:
+                if c not in docs:
+                    rel = f"{_DATA}/multi_turn_func_doc/{_CLASSES[c][1]}.json"
+                    docs[c] = _jsonl(_read(root, rel, verify), rel)
+            funcs = [d for c in classes for d in docs[c]]
+            held = _held_out(e, funcs)
+            turns = _check_turns(e, held)
+            truth = tuple(
+                tuple(_parse_call(c, task_id) for c in t) for t in answers[task_id]
             )
-        for c in classes:
-            if c not in docs:
-                rel = f"{_DATA}/multi_turn_func_doc/{_CLASSES[c][1]}.json"
-                docs[c] = _jsonl(_read(root, rel, verify), rel)
-        tools = tuple(_tool(d) for c in classes for d in docs[c])
-        config = e.get("initial_config", {})
-        digest = prompt_hash(
-            json.dumps(
-                {"turns": turns, "tools": tools, "config": config}, sort_keys=True
+            if len(truth) != len(turns):
+                raise ValueError(
+                    f"{task_id}: {len(turns)} turns but {len(truth)} ground truth turns"
+                )
+            if drop_excluded:
+                out = set(e.get("excluded_function") or ())
+                funcs = [d for d in funcs if d["name"] not in out]
+            tools = tuple(_tool(d) for d in funcs)
+            config = e.get("initial_config", {})
+            hashed: dict[str, Any] = {"turns": turns, "tools": tools, "config": config}
+            if held:
+                hashed["held_out"] = {str(k): v for k, v in held.items()}
+            digest = prompt_hash(json.dumps(hashed, sort_keys=True))
+            tasks.append(
+                BfclTask(
+                    task_id,
+                    root,
+                    verify,
+                    config,
+                    classes,
+                    turns,
+                    truth,
+                    tools,
+                    digest,
+                    category,
+                    held,
+                )
             )
-        )
-        tasks.append(
-            BfclTask(
-                task_id, root, verify, config, classes, turns, truth, tools, digest
-            )
-        )
     return tasks
 
 
@@ -353,7 +443,15 @@ class _Env:
     """
 
     def __init__(self, task: BfclTask) -> None:
-        names = {t["function"]["name"] for t in task.tools}
+        # held-out functions are reachable too: BFCL runs a call whatever was offered
+        names = {
+            t["function"]["name"]
+            for ts in (task.tools, *task.holdout.values())
+            for t in ts
+        }
+        long_context = (
+            _LONG_CONTEXT in task.category
+        )  # BFCL: "long_context" in test_category
         self.instances: dict[str, Any] = {}
         self.table: dict[str, Callable[..., Any]] = {}
         for cname in task.involved_classes:
@@ -362,7 +460,7 @@ class _Env:
             if cname not in _STATELESS:
                 inst._load_scenario(
                     copy.deepcopy(task.initial_config.get(cname, {})),
-                    long_context=False,
+                    long_context=long_context,
                 )
             self.instances[cname] = inst
             for name, method in inspect.getmembers(inst, predicate=inspect.ismethod):
@@ -424,6 +522,7 @@ def run_task(
     arm: str = "",
     trial: int = 0,
     max_steps_per_turn: int = 20,
+    strict_empty: bool = False,
 ) -> TaskRecord:
     """Run one task through `chat(messages, tools) -> ChatReply` and score it.
 
@@ -431,7 +530,9 @@ def run_task(
     it answers without a call. More than `max_steps_per_turn` steps with calls in one
     turn force-quits (BFCL's `MAXIMUM_STEP_LIMIT` is 20, `count > limit` in
     `base_handler.py`): before the last turn the task fails and the rest is not run; on
-    the last turn the responses so far are scored as usual, as BFCL does. A reply the
+    the last turn the responses so far are scored as usual, as BFCL does. On a turn of
+    `task.holdout` the held-out tools join the offered ones before the user message
+    (`base_handler.py`, `holdout_function`). A reply the
     server refuses because the conversation no longer fits its context
     (`ContextOverflowError`) ends the task as failed. Calls are dispatched only to the public methods the task's
     function docs name; an unknown name, bad arguments or an exception becomes the
@@ -443,8 +544,13 @@ def run_task(
     instance, after the ground-truth calls of turns 0..i ran on fresh instances,
     equals the model's (`state_checker`); and the ground-truth results of the turn are
     among all the model's results so far, in any order (`response_checker`). A turn
-    with no ground truth is not checked; its calls still run. The conversation runs to
-    the end even after a check failed, as in BFCL, so the token counts are comparable.
+    with no ground truth is not checked; its calls still run (`multi_turn_checker`
+    skips it so that the next turn's state is right). BFCL's
+    `multi_turn_irrelevance_checker` would fail a call there, but at `BFCL_COMMIT`
+    `eval_runner.py` imports it and never calls it; `strict_empty=True` applies it:
+    the task fails if the model made any call on a turn with no ground truth. The
+    conversation runs to the end even after a check failed, as in BFCL, so the token
+    counts are comparable.
     """
     model, truth = _Env(task), _Env(task)
     messages: list[dict[str, Any]] = []
@@ -455,6 +561,7 @@ def run_task(
     for turn, (question, wanted) in enumerate(
         zip(task.turns, task.ground_truth, strict=True)
     ):
+        tools.extend(task.holdout.get(turn, ()))
         messages.append({"role": "user", "content": question})
         turns.append(Turn("user", question))
         steps, acted, forced, overflow = 0, False, False, False
@@ -489,9 +596,10 @@ def run_task(
             passed = False  # BFCL force-quit: the rest of the task is not run
             break
         expected = [truth.call(n, a, k) for n, a, k in wanted]
-        if wanted and not (
-            acted and _same_state(model, truth) and _has_all(results, expected)
-        ):
+        if not wanted:
+            if strict_empty and acted:
+                passed = False
+        elif not (acted and _same_state(model, truth) and _has_all(results, expected)):
             passed = False
     return TaskRecord.from_turns(
         task.task_id, trial, arm, task.prompt_hash, turns, passed
@@ -557,6 +665,7 @@ def run_bfcl(
     trials: int = 1,
     max_new_tokens: int = 1024,
     max_steps_per_turn: int = 20,
+    strict_empty: bool = False,
     seed: int = 0,
     api_key: str | None = None,
     extra_body: Mapping[str, Any] | None = None,
@@ -570,7 +679,7 @@ def run_bfcl(
     Returns the records task by task, trial by trial. With `out`, each record is
     appended to the JSONL file (flushed and fsynced) as soon as its trial finishes,
     so a killed run keeps what it finished. Trial `t` uses request seed `seed + t`.
-    `max_new_tokens` caps each reply. A server error raises as in `chat_http`; the
+    `max_new_tokens` caps each reply. `strict_empty` is `run_task`'s. A server error raises as in `chat_http`; the
     records already written stay. Serve the base and the edit under two names and call
     this once per name, with the same `tasks`.
 
@@ -640,6 +749,7 @@ def run_bfcl(
                     arm=arm,
                     trial=trial,
                     max_steps_per_turn=max_steps_per_turn,
+                    strict_empty=strict_empty,
                 )
                 done[task.task_id, trial] = record
                 if path is not None:
