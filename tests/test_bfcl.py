@@ -658,7 +658,7 @@ def test_miss_func_holds_a_tool_out_until_its_turn(cats: dict[str, BfclTask]) ->
         reply(("add", {"a": 2, "b": 3})),
         done(),
     )
-    rec = run_task(t, model, strict_empty=True)
+    rec = run_task(t, model)
     assert rec.passed
     plain = ["post_tweet", "list_tweets", "delete_tweet"]
     assert model.offered == [plain, plain, plain, [*plain, "add"], [*plain, "add"]]
@@ -682,9 +682,8 @@ def test_miss_func_call_before_the_tool_is_offered_still_runs(
         done(),
     ]
     rec = run_task(t, Script(*script))
-    assert rec.passed  # BFCL scores a call on an empty-truth turn as nothing
+    assert rec.passed  # BFCL does not score a call on an empty-truth turn
     assert [x.text for x in rec.turns if x.role == "tool"][1] == '{"result": 5}'
-    assert not run_task(t, Script(*script), strict_empty=True).passed
 
 
 def test_miss_func_without_the_call_after_the_tool_arrives_fails(
@@ -695,21 +694,10 @@ def test_miss_func_without_the_call_after_the_tool_arrives_fails(
     assert not run_task(t, model).passed
 
 
-def test_excluded_function_is_offered_as_in_bfcl_unless_dropped(root: Path) -> None:
-    # `excluded_function` is data only at BFCL_COMMIT; `drop_excluded` removes it
-    kept = load_bfcl(root, categories=["multi_turn_miss_func"])[0]
-    dropped = load_bfcl(root, categories=["multi_turn_miss_func"], drop_excluded=True)[
-        0
-    ]
-    assert "delete_tweet" in [x["function"]["name"] for x in kept.tools]
-    assert [x["function"]["name"] for x in dropped.tools] == [
-        "post_tweet",
-        "list_tweets",
-    ]
-    assert dropped.prompt_hash != kept.prompt_hash
-    model = Script(reply(("post_tweet", {"content": "hi"})), done(), done(), done())
-    run_task(dropped, model)
-    assert "delete_tweet" not in model.offered[0]
+def test_excluded_function_is_ignored_as_in_bfcl(root: Path) -> None:
+    # `excluded_function` is data only at BFCL_COMMIT: every function is offered
+    t = load_bfcl(root, categories=["multi_turn_miss_func"])[0]
+    assert "delete_tweet" in [x["function"]["name"] for x in t.tools]
 
 
 def test_miss_param_empty_truth_turn(cats: dict[str, BfclTask]) -> None:
@@ -718,12 +706,9 @@ def test_miss_param_empty_truth_turn(cats: dict[str, BfclTask]) -> None:
     assert t.ground_truth[0] == ()
     follow = [done("which text?"), reply(("post_tweet", {"content": "hello"})), done()]
     assert run_task(t, Script(*follow)).passed
-    assert run_task(t, Script(*follow), strict_empty=True).passed
-    # a call on the empty-truth turn that leaves the state alone: BFCL does not score
-    # it; strict_empty (multi_turn_irrelevance_checker) fails it
+    # a call on the empty-truth turn that leaves the state alone is not scored
     peek = [reply(("list_tweets", {})), done(), *follow[1:]]
     assert run_task(t, Script(*peek)).passed
-    assert not run_task(t, Script(*peek), strict_empty=True).passed
     # a call that changes the state fails the later state check either way
     post = [reply(("post_tweet", {"content": "x"})), done(), *follow[1:]]
     assert not run_task(t, Script(*post)).passed

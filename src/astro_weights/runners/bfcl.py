@@ -288,7 +288,6 @@ def load_bfcl(
     *,
     categories: Sequence[str] = ("multi_turn_base",),
     verify: bool = True,
-    drop_excluded: bool = False,
 ) -> list[BfclTask]:
     """The tasks of `categories` (names in `CATEGORIES`) of the BFCL checkout at `bfcl_root`.
 
@@ -303,9 +302,7 @@ def load_bfcl(
     parse as flat calls with literal arguments, or whose turn counts differ from its
     ground truth's, raises `ValueError`.
 
-    `drop_excluded` removes each entry's `excluded_function` from the tools offered.
-    BFCL at `BFCL_COMMIT` never reads that field (the data carries it, no code uses
-    it), so the default offers every function, as BFCL does.
+    An entry's `excluded_function` is ignored: no BFCL code reads it at `BFCL_COMMIT`.
     """
     unknown = [c for c in categories if c not in CATEGORIES]
     if unknown:
@@ -347,9 +344,6 @@ def load_bfcl(
                 raise ValueError(
                     f"{task_id}: {len(turns)} turns but {len(truth)} ground truth turns"
                 )
-            if drop_excluded:
-                out = set(e.get("excluded_function") or ())
-                funcs = [d for d in funcs if d["name"] not in out]
             tools = tuple(_tool(d) for d in funcs)
             config = e.get("initial_config", {})
             hashed: dict[str, Any] = {"turns": turns, "tools": tools, "config": config}
@@ -522,7 +516,6 @@ def run_task(
     arm: str = "",
     trial: int = 0,
     max_steps_per_turn: int = 20,
-    strict_empty: bool = False,
 ) -> TaskRecord:
     """Run one task through `chat(messages, tools) -> ChatReply` and score it.
 
@@ -545,11 +538,10 @@ def run_task(
     equals the model's (`state_checker`); and the ground-truth results of the turn are
     among all the model's results so far, in any order (`response_checker`). A turn
     with no ground truth is not checked; its calls still run (`multi_turn_checker`
-    skips it so that the next turn's state is right). BFCL's
-    `multi_turn_irrelevance_checker` would fail a call there, but at `BFCL_COMMIT`
-    `eval_runner.py` imports it and never calls it; `strict_empty=True` applies it:
-    the task fails if the model made any call on a turn with no ground truth. The
-    conversation runs to the end even after a check failed, as in BFCL, so the token
+    skips it so that the next turn's state is right).
+    At `BFCL_COMMIT` `eval_runner.py` imports `multi_turn_irrelevance_checker` but
+    never calls it, so a call on such a turn is not scored, and no BFCL code reads an
+    entry's `excluded_function`, so every function is offered. The conversation runs to the end even after a check failed, as in BFCL, so the token
     counts are comparable.
     """
     model, truth = _Env(task), _Env(task)
@@ -596,10 +588,9 @@ def run_task(
             passed = False  # BFCL force-quit: the rest of the task is not run
             break
         expected = [truth.call(n, a, k) for n, a, k in wanted]
-        if not wanted:
-            if strict_empty and acted:
-                passed = False
-        elif not (acted and _same_state(model, truth) and _has_all(results, expected)):
+        if wanted and not (
+            acted and _same_state(model, truth) and _has_all(results, expected)
+        ):
             passed = False
     return TaskRecord.from_turns(
         task.task_id, trial, arm, task.prompt_hash, turns, passed
@@ -665,7 +656,6 @@ def run_bfcl(
     trials: int = 1,
     max_new_tokens: int = 1024,
     max_steps_per_turn: int = 20,
-    strict_empty: bool = False,
     seed: int = 0,
     api_key: str | None = None,
     extra_body: Mapping[str, Any] | None = None,
@@ -679,7 +669,7 @@ def run_bfcl(
     Returns the records task by task, trial by trial. With `out`, each record is
     appended to the JSONL file (flushed and fsynced) as soon as its trial finishes,
     so a killed run keeps what it finished. Trial `t` uses request seed `seed + t`.
-    `max_new_tokens` caps each reply. `strict_empty` is `run_task`'s. A server error raises as in `chat_http`; the
+    `max_new_tokens` caps each reply. A server error raises as in `chat_http`; the
     records already written stay. Serve the base and the edit under two names and call
     this once per name, with the same `tasks`.
 
@@ -749,7 +739,6 @@ def run_bfcl(
                     arm=arm,
                     trial=trial,
                     max_steps_per_turn=max_steps_per_turn,
-                    strict_empty=strict_empty,
                 )
                 done[task.task_id, trial] = record
                 if path is not None:
