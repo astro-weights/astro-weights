@@ -4,7 +4,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from astro_weights.eval.header import config_hash, header_path, read_header
+from astro_weights.eval.header import (
+    config_diffs,
+    config_hash,
+    header_path,
+    read_header,
+)
 
 
 def kept_header(
@@ -24,8 +29,16 @@ def kept_header(
     if check is not None:
         check(old)
     if header is not None and config_hash(old) != config_hash(header):
+        diffs = config_diffs(old, header, names=("records", "now"))
+        hint = (
+            " (backend 'unknown': is the server up? A resume asks the same server)"
+            if header.get("backend") == "unknown" != old.get("backend")
+            else ""
+        )
         raise ValueError(
-            f"{where}: the records were made under another config "
-            "(config_hash differs); start a new file for this one"
+            f"{where}: the records were made under another config (config_hash differs): "
+            + ("; ".join(diffs) or "values differ only in number form")
+            + hint
+            + "; start a new file for this one"
         )
     return old
