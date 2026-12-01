@@ -3,8 +3,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from astro_weights.directions import residual_gain, residual_norms
 from astro_weights.edits import column_shift
+from astro_weights.runners.residual import residual_gain, residual_norms
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")

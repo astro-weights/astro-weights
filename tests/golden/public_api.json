@@ -6,13 +6,10 @@
  },
  "astro_weights.directions": {
   "GateResult": "(split_half_cos: 'float', null_975: 'float', heldout_auc: 'float', per_pair_cos: 'float') -> None",
-  "ResidualGain": "(gain: 'float', n_tokens: 'int', residual_multiplier: 'float | None') -> None",
   "direction_from_means": "(mean_a: 'np.ndarray', mean_b: 'np.ndarray') -> 'np.ndarray'",
   "direction_gate": "(pair_diffs: 'np.ndarray', seed: 'int' = 0, draws: 'int' = 20) -> 'GateResult'",
   "directions_from_pairs": "(res_a: 'np.ndarray', res_b: 'np.ndarray') -> 'np.ndarray'",
   "neuron_scores": "(u: 'np.ndarray', W_down: 'np.ndarray', act_contrast: 'np.ndarray') -> 'np.ndarray'",
-  "residual_gain": "(model: 'Any', input_ids: 'Sequence[Sequence[int]]', delta: 'LowRankDelta', layer: 'int', *, extra: 'Sequence[Mapping[str, Any]] | None' = None) -> 'ResidualGain'",
-  "residual_norms": "(model: 'Any', input_ids: 'Sequence[Sequence[int]]', layers: 'Sequence[int]', *, extra: 'Sequence[Mapping[str, Any]] | None' = None) -> 'dict[int, float]'",
   "stability": "(u: 'np.ndarray', pair_diffs: 'np.ndarray') -> 'float'"
  },
  "astro_weights.edits": {

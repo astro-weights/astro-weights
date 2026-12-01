@@ -173,7 +173,7 @@ Output:
 
 ## Strength relative to the model
 
-A hand-set `shift` is in raw units, and the same number is a different dose on another model: `|v|` was 1.43 (layer 20) and 1.93 (layer 30) on Granite Vision, 20.01 on Granite 4.2. A `column_shift` step can instead state its strength as a fraction of the layer's residual norm. Give all three keys at the step level, next to `recipe` and `module`:
+A hand-set `shift` is in raw units, and the same number is a different dose on another model: `|v|` was 1.43 (layer 20) and 1.93 (layer 30) on Granite Vision, 20.01 on Granite 4.2. A `column_shift` step can instead state its strength as a fraction of the layer's residual norm. Both measuring functions need the `hf` extra; `build` does not. Give all three keys at the step level, next to `recipe` and `module`:
 
 ```json
 {
@@ -190,7 +190,7 @@ A hand-set `shift` is in raw units, and the same number is a different dose on a
 }
 ```
 
-- `residual_norm`: `astro_weights.directions.residual_norms(model, input_ids, [layer])`, the median token L2 norm of the layer's output residual over dev tokens at position 1 and later (position 0, the attention sink, is 10 to 100 times larger and is skipped).
+- `residual_norm`: `astro_weights.runners.residual.residual_norms(model, input_ids, [layer])`, the median token L2 norm of the layer's output residual over dev tokens at position 1 and later (position 0, the attention sink, is 10 to 100 times larger and is skipped).
 - `residual_gain`: `residual_gain(model, input_ids, delta, layer).gain`, measured with a unit-norm shift. It is the median `||h_edit - h_base||` at that layer for one unit of shift, so it already holds `residual_multiplier`, any branch scaling, post-FFN norms and the carrier factor `c.x`. On models with a norm after the FFN it is the local slope; a large strength is not linear there.
 - `build` sets `||shift|| = strength_rel * residual_norm / residual_gain` and keeps the direction of the `shift` array. The numbers are stored in the recipe, so `build` stays offline and reproducible. Giving only some of the three keys raises `ValueError`; none keeps the old behaviour byte for byte.
 - `residual_multiplier`, `n_tokens` and `dev_prompts_sha256` are optional provenance. The built edit records all of it, plus `norm_stat` (`median token L2, pos>=1`), the resulting `shift_norm` and `warn`, under `meta["rel_strength"][module]`.

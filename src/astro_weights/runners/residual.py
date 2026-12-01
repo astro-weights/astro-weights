@@ -1,30 +1,31 @@
 """Residual-stream scale of a model: the unit an edit's strength is measured in.
 
-Torch is imported inside the functions, so importing this module needs numpy
-only. `model` is any transformers decoder LM with `model.layers.N` or
-`model.language_model.layers.N` blocks.
-
-Per-token norms skip position 0 (attention-sink tokens are 10-100x larger) and
-the statistic is the median over all remaining tokens of all texts.
+`model` is a transformers decoder LM with `model.layers.N` or
+`model.language_model.layers.N` blocks. Per-token norms skip position 0
+(attention-sink tokens are 10-100x larger); the statistic is the median over
+all remaining tokens of all texts.
 """
 
-from __future__ import annotations
-
-import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
-if (
-    TYPE_CHECKING
-):  # type only: this package imports no other astro_weights package at runtime
-    from astro_weights.edits.core import LowRankDelta
+from astro_weights.edits.core import LowRankDelta
+
+try:
+    import torch
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError(
+        f"{__name__} needs torch and transformers: pip install 'astro-weights[hf]'",
+        name=e.name,
+    ) from e
+
+from astro_weights.runners.hooks import _layers
 
 NORM_STAT = "median token L2, pos>=1"
-_LAYER = re.compile(r"model\.(?:language_model\.)?layers\.(\d+)")
 
 
 @dataclass(frozen=True)
@@ -40,14 +41,10 @@ class ResidualGain:
 
 
 def _layer_block(model: Any, layer: int) -> Any:
-    found = {
-        int(m.group(1)): mod
-        for name, mod in model.named_modules()
-        if (m := _LAYER.fullmatch(name))
-    }
-    if layer not in found:
-        raise ValueError(f"layer {layer} not found; model has {len(found)} layers")
-    return found[layer]
+    blocks = _layers(model)
+    if not 0 <= layer < len(blocks):
+        raise ValueError(f"layer {layer} out of range for {len(blocks)} layers")
+    return blocks[layer]
 
 
 def _token_norms(
@@ -57,8 +54,6 @@ def _token_norms(
     extra: Sequence[Mapping[str, Any]] | None,
 ) -> list[np.ndarray]:
     """Per text: float64 `[tokens - 1, d]` hidden states of `block`'s output, pos >= 1."""
-    import torch
-
     if not input_ids or any(len(t) < 2 for t in input_ids):
         raise ValueError("input_ids must hold texts of at least two tokens")
     if extra is not None and len(extra) != len(input_ids):
@@ -109,8 +104,6 @@ def residual_norms(
 @contextmanager
 def _added(model: Any, delta: LowRankDelta) -> Iterator[None]:
     """Add `delta` to its linear's output (x @ A.T @ B.T, float32) for the block."""
-    import torch
-
     try:
         linear = model.get_submodule(delta.module)
     except AttributeError as exc:
