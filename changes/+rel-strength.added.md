@@ -1,0 +1,1 @@
+Adds `strength_rel` to `column_shift` recipe steps: edit strength as a fraction of the layer's median residual norm, scaled by a measured gain, with `astro_weights.runners.residual.residual_norms` and `residual_gain` to measure both.

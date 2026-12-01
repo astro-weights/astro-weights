@@ -170,3 +170,40 @@ Output:
 1 True
 2 True
 ```
+
+## Strength relative to the model
+
+A hand-set `shift` is in raw units, and the same number is a different dose on another model: `|v|` was 1.43 (layer 20) and 1.93 (layer 30) on Granite Vision, 20.01 on Granite 4.2. A `column_shift` step can instead state its strength as a fraction of the layer's residual norm. Both measuring functions need the `hf` extra; `build` does not. Give all three keys at the step level, next to `recipe` and `module`:
+
+```json
+{
+  "recipe": "column_shift",
+  "module": "model.language_model.layers.20.mlp.down_proj",
+  "params": {"n_in": 8192},
+  "arrays": {"shift": "shift.npy", "idx": "idx.npy", "coef": "coef.npy"},
+  "strength_rel": 0.16,
+  "residual_norm": 16.08,
+  "residual_gain": 0.22,
+  "residual_multiplier": 0.22,
+  "n_tokens": 4096,
+  "dev_prompts_sha256": "..."
+}
+```
+
+- `residual_norm`: `astro_weights.runners.residual.residual_norms(model, input_ids, [layer])`, the median token L2 norm of the layer's output residual over dev tokens at position 1 and later (position 0, the attention sink, is 10 to 100 times larger and is skipped).
+- `residual_gain`: `residual_gain(model, input_ids, delta, layer).gain`, measured with a unit-norm shift. It is the median `||h_edit - h_base||` at that layer for one unit of shift, so it already holds `residual_multiplier`, any branch scaling, post-FFN norms and the carrier factor `c.x`. On models with a norm after the FFN it is the local slope; a large strength is not linear there.
+- `build` sets `||shift|| = strength_rel * residual_norm / residual_gain` and keeps the direction of the `shift` array. The numbers are stored in the recipe, so `build` stays offline and reproducible. Giving only some of the three keys raises `ValueError`; none keeps the old behaviour byte for byte.
+- `residual_multiplier`, `n_tokens` and `dev_prompts_sha256` are optional provenance. The built edit records all of it, plus `norm_stat` (`median token L2, pos>=1`), the resulting `shift_norm` and `warn`, under `meta["rel_strength"][module]`.
+- `strength_rel` above 0.5 prints a warning on stderr and sets `warn` to true. It does not refuse: a sweep may go there on purpose.
+
+Worked example, G2b (Granite Vision layer 20, median residual norm 16.08; `residual_multiplier` 0.22 scales the `down_proj` output before it enters the residual):
+
+| landed shift / residual norm | effect |
+|---|---|
+| 0.02 | nothing |
+| 0.08 | tokens -3.8% |
+| 0.16 | tokens -6.4% |
+| 0.31 | tokens -10.7% (recall flat; a random edit of the same norm: +4.4%) |
+| 0.82 to 0.89 | broken text, edit and random alike (25 to 98% of generations hit the cap) |
+
+Hand-set "scale 1" on that model landed only `0.22 * |v|`, five times less than planned. `strength_rel` removes that mistake because the gain is measured, not assumed.

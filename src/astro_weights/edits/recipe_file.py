@@ -7,6 +7,7 @@ import json
 import math
 import os
 import stat
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,10 @@ from astro_weights.edits.recipes import (
 FORMAT = 1
 MAX_NPY_BYTES = 256 * 1024 * 1024  # larger .npy side files are rejected unread
 MAX_N_IN = 1 << 20  # column_shift allocates n_in floats; no linear layer is wider
+REL_KEYS = ("strength_rel", "residual_norm", "residual_gain")  # all or none
+REL_OPTIONAL = ("residual_multiplier", "n_tokens", "dev_prompts_sha256")  # provenance
+REL_WARN = 0.5  # G2b: text broke at 0.82 of the residual norm
+NORM_STAT = "median token L2, pos>=1"
 
 
 @dataclass(frozen=True)
@@ -166,12 +171,71 @@ def _check_step(i: int, step: object) -> None:
             raise ValueError(f"{where}: param {key!r} must be finite")
     if name == "column_shift" and params["n_in"] > MAX_N_IN:
         raise ValueError(f"{where}: n_in must be at most {MAX_N_IN}")
+    _check_rel(where, name, step)
     arrays = _check_names(where, "arrays", step.get("arrays", {}), spec.arrays)
     for key, value in arrays.items():
         if not isinstance(value, str) or not _plain_name(value):
             raise ValueError(
                 f"{where}: array {key!r} must be a plain file name in the recipe directory"
             )
+
+
+def _check_rel(where: str, name: str, step: dict[str, Any]) -> None:
+    """Validate the optional relative-strength keys of a column_shift step."""
+    given = [k for k in (*REL_KEYS, *REL_OPTIONAL) if k in step]
+    if not given:
+        return
+    if name != "column_shift":
+        raise ValueError(f"{where}: {given[0]!r} is only allowed on column_shift")
+    if any(k in step for k in REL_KEYS):
+        for key in REL_KEYS:
+            if key not in step:
+                raise ValueError(f"{where}: missing {key!r} (give all of {REL_KEYS})")
+    for key in (*REL_KEYS, "residual_multiplier"):
+        value = step.get(key)
+        if key in step and (
+            not isinstance(value, int | float)
+            or isinstance(value, bool)
+            or not _finite(value)
+        ):
+            raise ValueError(f"{where}: {key!r} must be a finite number")
+        if key in REL_KEYS and key in step and step[key] <= 0:
+            raise ValueError(f"{where}: {key!r} must be > 0")
+    if "n_tokens" in step and (
+        not isinstance(step["n_tokens"], int)
+        or isinstance(step["n_tokens"], bool)
+        or step["n_tokens"] < 1
+    ):
+        raise ValueError(f"{where}: 'n_tokens' must be a positive int")
+    if "dev_prompts_sha256" in step and not isinstance(step["dev_prompts_sha256"], str):
+        raise ValueError(f"{where}: 'dev_prompts_sha256' must be a string")
+    if given and not any(k in step for k in REL_KEYS):
+        raise ValueError(f"{where}: {given[0]!r} needs {REL_KEYS}")
+
+
+def _rel_shift(
+    i: int, step: dict[str, Any], shift: np.ndarray
+) -> tuple[np.ndarray, dict[str, object]]:
+    """Scale `shift` to strength_rel x residual_norm / residual_gain, direction kept."""
+    norm = float(np.linalg.norm(shift.astype(np.float64)))
+    if not math.isfinite(norm) or norm == 0.0:
+        raise ValueError(f"step {i}: shift must be finite and non-zero")
+    strength = float(step["strength_rel"])
+    target = strength * float(step["residual_norm"]) / float(step["residual_gain"])
+    warn = strength > REL_WARN
+    if warn:
+        print(
+            f"warning: step {i}: strength_rel {strength:g} is above {REL_WARN} of the "
+            "residual norm: G2b broke text at 0.82 on Granite Vision 5.0, edit and random alike",
+            file=sys.stderr,
+        )
+    info: dict[str, object] = {
+        **{k: step[k] for k in (*REL_KEYS, *REL_OPTIONAL) if k in step},
+        "norm_stat": NORM_STAT,
+        "shift_norm": target,
+        "warn": warn,
+    }
+    return shift.astype(np.float64) * (target / norm), info
 
 
 def load_recipe(path: Path | str) -> dict[str, Any]:
@@ -212,6 +276,7 @@ def build_edit(
     hashes: dict[str, str] = {}
     deltas: list[LowRankDelta] = []
     seen: set[str] = set()
+    rel: dict[str, object] = {}
     for i, step in enumerate(recipe["steps"]):
         _check_step(i, step)
         module = step["module"]
@@ -225,10 +290,14 @@ def build_edit(
                 directory, f"step {i} ({step['recipe']})", key, name
             )
             hashes[name] = hashlib.sha256(data).hexdigest()
+        if "strength_rel" in step:
+            kwargs["shift"], rel[module] = _rel_shift(i, step, kwargs["shift"])
         if spec.needs_w0:
             kwargs["W0"] = weights(module)
         deltas.append(spec.fn(module, **kwargs))
     meta: dict[str, object] = {
         "recipe": {**copy.deepcopy(recipe), "arrays_sha256": hashes}
     }
+    if rel:
+        meta["rel_strength"] = rel
     return Edit.from_deltas(deltas, recipe["base_model"], meta=meta)
