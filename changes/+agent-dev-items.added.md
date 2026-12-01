@@ -1,0 +1,1 @@
+`astro-weights run`: `[run] task` adds goal text and `[run] dev_items` lists items the agent may try edits on in its first message; their images are copied into the run directory so `forward_pass` can take them. `[confirm] max_cap_hit` is accepted, as the server already supported.

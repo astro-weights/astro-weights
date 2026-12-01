@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 try:
@@ -36,6 +37,7 @@ __all__ = [
     "Refused",
     "Reply",
     "ToolBox",
+    "read_brief",
     "run_loop",
     "system_prompt",
 ]
@@ -177,11 +179,19 @@ class ToolBox:
         return self.render(await self.run(name, args))
 
 
-def _first_message(box: ToolBox, budget: object) -> str:
+def read_brief(run_dir: Path) -> str:
+    """``RUN_DIR/brief.md`` (task and dev items, written by ``astro-weights run``), or ""."""
+    path = Path(run_dir) / "brief.md"
+    return path.read_text("utf-8") if path.is_file() else ""
+
+
+def _first_message(box: ToolBox, budget: object, brief: str = "") -> str:
     return (
         "Find a weight edit that cuts output tokens without losing accuracy.\n"
         f"Budget: {json.dumps(budget, default=str)}\n"
-        "Tools:\n" + "\n".join(box.summaries)
+        "Tools:\n"
+        + "\n".join(box.summaries)
+        + (f"\n\n{brief.strip()}" if brief.strip() else "")
     )
 
 
@@ -265,6 +275,7 @@ async def run_loop(
     on_turn: OnTurn | None = None,
     poll_s: float = 0.2,
     timeout_s: float = 600,
+    brief: str = "",
 ) -> dict[str, Any]:
     """Drive the server with a model until it calls ``finish`` or a stop rule fires.
 
@@ -274,7 +285,7 @@ async def run_loop(
     ``finish``, when ``max_turns`` is reached or the budget is spent (the loop calls
     ``finish`` itself), or when the model twice in a row replies without a tool call
     (one nudge first). A ``Refused`` from ``chat_fn`` is sent to the record, then
-    raised again. Returns ``{outcome, turns, tokens, summary, budget}``.
+    raised again. ``brief`` (see ``read_brief``) ends the first message. Returns ``{outcome, turns, tokens, summary, budget}``.
     """
     box = await ToolBox.open(session, poll_s=poll_s, timeout_s=timeout_s)
     start = await _call(session, "check_spend", {"estimate": 0.0})
@@ -282,7 +293,7 @@ async def run_loop(
         raise LoopError(f"run cannot start: {json.dumps(start, default=str)[:500]}")
     messages: list[Message] = [
         {"role": "system", "content": system},
-        {"role": "user", "content": _first_message(box, start.get("budget"))},
+        {"role": "user", "content": _first_message(box, start.get("budget"), brief)},
     ]
     state: dict[str, Any] = {
         "outcome": "turn_cap",

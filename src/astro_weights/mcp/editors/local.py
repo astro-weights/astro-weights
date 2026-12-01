@@ -31,6 +31,7 @@ from astro_weights.mcp.editors.loop import (
     Message,
     Refused,
     Reply,
+    read_brief,
     run_loop,
     system_prompt,
 )
@@ -134,6 +135,7 @@ async def _run(
                 max_turns=max_turns,
                 system=system_prompt(),
                 model=model,
+                brief=read_brief(run_dir),
                 on_turn=lambda n, r: print(
                     f"turn {n}: {r.tokens} tokens", file=sys.stderr
                 ),

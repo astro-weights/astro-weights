@@ -1,6 +1,7 @@
 """``astro-weights run CONFIG``: TOML config, start guard, resume, status, editors."""
 
 import contextlib
+import hashlib
 import json
 import math
 import sys
@@ -427,6 +428,143 @@ def test_unreadable_configs(tmp_path: Path) -> None:
 
 
 # --- start guard -------------------------------------------------------------------
+
+
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def write_items(path: Path, tag: str, n: int, *, image: bool = True) -> None:
+    """``n`` items with a png each (``tag`` keeps files and prompts distinct)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for i in range(n):
+        item: dict[str, Any] = {
+            "item_id": f"{tag}{i}",
+            "prompt": f"{tag} {i}",
+            "gold": "g",
+        }
+        if image:
+            data = PNG + f"{tag}{i}".encode()
+            (path.parent / f"{tag}{i}.png").write_bytes(data)
+            item["image"] = {
+                "path": f"{tag}{i}.png",
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        lines.append(json.dumps(item))
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_max_cap_hit_reaches_run_json(tmp_path: Path) -> None:
+    confirm = {
+        "items": "items.jsonl",
+        "grader": "exact",
+        "margin": 0,
+        "max_queries": 3,
+        "max_cap_hit": 0.02,
+    }
+    spec = load_config(write_config(tmp_path, run={"model_dir": "m"}, confirm=confirm))
+    spec.run_dir.mkdir(parents=True)
+    (spec.run_dir / "run.json").write_text(json.dumps(spec.run_json()))
+    got = load_run_config(spec.run_dir).confirm
+    assert got is not None
+    assert got.max_cap_hit == 0.02
+
+
+def test_task_and_dev_items_write_the_brief_and_copy_images(
+    tmp_path: Path, editor: FakeEditor
+) -> None:
+    write_items(tmp_path / "cfg" / "dev" / "dev.jsonl", "d", 2)
+    write_items(tmp_path / "cfg" / "held" / "items.jsonl", "c", 2)
+    confirm = {
+        "items": "held/items.jsonl",
+        "grader": "exact",
+        "margin": 0,
+        "max_queries": 3,
+    }
+    run_table = {
+        "model_dir": "m",
+        "task": "Terse chart summaries.",
+        "dev_items": "dev/dev.jsonl",
+    }
+    (tmp_path / "cfg" / "m").mkdir()
+    spec = load_config(write_config(tmp_path, run=run_table, confirm=confirm))
+    assert run.start(spec) == 0
+    brief = (spec.run_dir / run.BRIEF).read_text()
+    assert brief.startswith("Task: Terse chart summaries.\n\nDev items (2)")
+    rows = [json.loads(line) for line in brief.splitlines()[-2:]]
+    assert [r["item_id"] for r in rows] == ["d0", "d1"]
+    for row in rows:  # forward_pass finds each image by its pinned path in the run dir
+        image = forward._verified_image(spec.run_dir, 0, row["image"])
+        assert Path(image["path"]).parent == spec.run_dir / "dev"
+    assert '"c0"' not in brief  # held-out items never reach the editor
+    assert run.start(spec) == 0  # brief and dev/ are what an aborted start leaves
+
+
+def test_brief_without_dev_items_and_none_without_task(
+    tmp_path: Path, editor: FakeEditor
+) -> None:
+    spec = load_config(write_config(tmp_path, run={"task": "Be terse."}))
+    run.start(spec)
+    assert (spec.run_dir / run.BRIEF).read_text() == "Task: Be terse."
+    spec = load_config(write_config(tmp_path / "b"))
+    run.start(spec)
+    assert not (spec.run_dir / run.BRIEF).exists()
+
+
+def test_text_dev_items_keep_their_ids(tmp_path: Path, editor: FakeEditor) -> None:
+    write_items(tmp_path / "cfg" / "dev.jsonl", "t", 2, image=False)
+    spec = load_config(write_config(tmp_path, run={"dev_items": "dev.jsonl"}))
+    run.start(spec)
+    assert '"item_id": "t1"' in (spec.run_dir / run.BRIEF).read_text()
+    assert not (spec.run_dir / "dev").exists()
+
+
+@pytest.mark.parametrize("same", ["item_id", "prompt and image"])
+def test_dev_items_that_are_confirm_items_are_refused(
+    tmp_path: Path, same: str
+) -> None:
+    write_items(tmp_path / "cfg" / "held" / "items.jsonl", "c", 2)
+    dev = tmp_path / "cfg" / "dev.jsonl"
+    write_items(dev, "d", 1)
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "cfg" / "held" / "items.jsonl").read_text().splitlines()
+    ]
+    row = (
+        rows[1]
+        if same == "prompt and image"
+        else {**json.loads(dev.read_text()), "item_id": "c1"}
+    )
+    if same == "prompt and image":
+        row = {
+            **row,
+            "item_id": "new",
+            "image": {**row["image"], "path": "held/c1.png"},
+        }
+    dev.write_text(json.dumps(row) + "\n")
+    confirm = {
+        "items": "held/items.jsonl",
+        "grader": "exact",
+        "margin": 0,
+        "max_queries": 3,
+    }
+    with pytest.raises(RunError, match=r"dev_items shares 1 items with \[confirm\]"):
+        load_config(
+            write_config(
+                tmp_path,
+                run={"model_dir": "m", "dev_items": "dev.jsonl"},
+                confirm=confirm,
+            )
+        )
+
+
+def test_bad_dev_items_are_named_as_dev_items(tmp_path: Path) -> None:
+    write_items(tmp_path / "cfg" / "dev.jsonl", "d", 1)
+    (tmp_path / "cfg" / "d0.png").write_bytes(b"swapped")
+    with pytest.raises(
+        RunError, match=r"\[run\] dev_items line 1: image does not match"
+    ):
+        load_config(write_config(tmp_path, run={"dev_items": "dev.jsonl"}))
 
 
 def test_start_writes_run_json_and_config_copy(

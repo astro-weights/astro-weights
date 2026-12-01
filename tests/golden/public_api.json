@@ -146,7 +146,8 @@
   "Refused": "(category: str, detail: str = '', tokens: int = 0) -> None",
   "Reply": "(message: dict[str, Any], tokens: int, usage: dict[str, Any] | None = None) -> None",
   "ToolBox": "(session: Session, tools: list[dict[str, Any]], summaries: list[str] = <factory>, poll_s: float = 0.2, timeout_s: float = 600) -> None",
-  "run_loop": "(session: Session, chat_fn: collections.abc.Callable[[list[dict[str, Any]], list[dict[str, Any]]], astro_weights.mcp.editors.loop.Reply], *, max_turns: int, system: str, model: str, on_turn: collections.abc.Callable[[int, astro_weights.mcp.editors.loop.Reply], None] | None = None, poll_s: float = 0.2, timeout_s: float = 600) -> dict[str, Any]",
+  "read_brief": "(run_dir: pathlib.Path) -> str",
+  "run_loop": "(session: Session, chat_fn: collections.abc.Callable[[list[dict[str, Any]], list[dict[str, Any]]], astro_weights.mcp.editors.loop.Reply], *, max_turns: int, system: str, model: str, on_turn: collections.abc.Callable[[int, astro_weights.mcp.editors.loop.Reply], None] | None = None, poll_s: float = 0.2, timeout_s: float = 600, brief: str = '') -> dict[str, Any]",
   "system_prompt": "() -> str"
  },
  "astro_weights.mcp.editors.prices": {
@@ -193,7 +194,7 @@
  },
  "astro_weights.mcp.run": {
   "RunError": null,
-  "RunSpec": "(source: pathlib.Path, run_dir: pathlib.Path, seed: int, model_dir: pathlib.Path | None, limits: astro_weights.mcp.budget.Limits, editor: str, options: collections.abc.Mapping[str, Any], kernel: collections.abc.Mapping[str, Any], forward: collections.abc.Mapping[str, Any], export: collections.abc.Mapping[str, Any] = <factory>, confirm: collections.abc.Mapping[str, Any] = <factory>, unsafe_kernel: bool = False, text: str = '') -> None",
+  "RunSpec": "(source: pathlib.Path, run_dir: pathlib.Path, seed: int, model_dir: pathlib.Path | None, limits: astro_weights.mcp.budget.Limits, editor: str, options: collections.abc.Mapping[str, Any], kernel: collections.abc.Mapping[str, Any], forward: collections.abc.Mapping[str, Any], export: collections.abc.Mapping[str, Any] = <factory>, confirm: collections.abc.Mapping[str, Any] = <factory>, unsafe_kernel: bool = False, brief: str = '', dev_images: tuple[tuple[str, pathlib.Path], ...] = (), text: str = '') -> None",
   "format_status": "(info: collections.abc.Mapping[str, Any]) -> str",
   "load_config": "(path: pathlib.Path) -> astro_weights.mcp.run.RunSpec",
   "start": "(spec: astro_weights.mcp.run.RunSpec, *, resume: bool = False) -> int",
