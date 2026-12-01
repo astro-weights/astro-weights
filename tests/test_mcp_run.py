@@ -471,8 +471,10 @@ def test_max_cap_hit_reaches_run_json(tmp_path: Path) -> None:
 
 
 def test_task_and_dev_items_write_the_brief_and_copy_images(
-    tmp_path: Path, editor: FakeEditor
+    tmp_path: Path, editor: FakeEditor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(forward, "hf_available", lambda: True)  # core CI: no torch
+    monkeypatch.setattr(forward, "device_problem", lambda _d: None)
     write_items(tmp_path / "cfg" / "dev" / "dev.jsonl", "d", 2)
     write_items(tmp_path / "cfg" / "held" / "items.jsonl", "c", 2)
     confirm = {
