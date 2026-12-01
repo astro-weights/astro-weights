@@ -4,10 +4,11 @@ import numpy as np
 import pytest
 
 from astro_weights.edits import column_shift
-from astro_weights.runners.residual import residual_gain, residual_norms
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
+
+from astro_weights.runners.residual import residual_gain, residual_norms
 
 IDS = [[5, 9, 3, 77, 21, 8], [4, 100, 6, 2, 30, 31, 90, 12]]
 MODULE = "model.layers.1.mlp.down_proj"
