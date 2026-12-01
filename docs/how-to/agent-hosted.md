@@ -56,6 +56,10 @@ astro-weights run hosted.toml
 - After each call its tokens and dollars go to the ledger. A stream that breaks off mid-call is charged the full bound, since tokens may have been billed.
 - The built-in prices come from the [Claude pricing page](https://platform.claude.com/docs/en/about-claude/pricing), read 2026-11-19: first-party Claude API, standard speed, global inference. Batch, fast mode and cloud-platform prices are not covered. A `price` you give is used as is. Check your own bill; the ledger is an estimate.
 
+## Replies cut at the output cap
+
+A reply that stops at `max_output_tokens` is cut mid-text or mid-tool-call. Its tool calls are not run; the model is told the reply was cut and to send a smaller call, and `record.jsonl` gets a `refusal` event with category `output_cap`. Three cut replies in a row end the run with outcome `output_cap`. Each usage event carries the reply's `stop_reason` and its token split, so `max_tokens` turns show in the record. If long tool calls are expected, raise `max_output_tokens`.
+
 ## Refusals
 
 When Claude stops with a refusal, the refused turn is still charged, its partial output is dropped and the refusal category goes to `record.jsonl`. The fallback model then gets the same messages plus a note that it now drives the run, and goes on at $0. With `no_fallback = true` the run ends with outcome `refused`.

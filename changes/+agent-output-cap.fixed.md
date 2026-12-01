@@ -1,0 +1,1 @@
+Agent editors: a reply cut at the output token cap no longer runs its broken tool calls; the model is told to send a smaller call, the record gets an `output_cap` event, and three cut replies in a row end the run (outcome `output_cap`). Calls refused before the tool runs are recorded as `tool_error` with the reason and size. Usage events carry `stop_reason` and the token split.

@@ -15,7 +15,7 @@ astro-weights [--version] {build,compose,eval,export,gate,gen,inspect,join,mcp,r
 | `gen ARM.toml [--resume] [--run-ids FILE] [--shard i/n] [--json]` | run one eval arm against an OpenAI-compatible server from a TOML file, writing per-item records and a run header as it goes, and continue it after a kill with `--resume`; see [gen](#gen) |
 | `join OUT.jsonl SHARD.jsonl... [--json]` | join the shard files `gen --shard` wrote for one `bfcl` arm into one records file and header; see [gen](#gen) |
 | `mcp RUN_DIR [--unsafe-kernel]` | serve the agent tools over stdio MCP for the run in `RUN_DIR`; see [mcp](#mcp) and [How-to: Claude Code](../how-to/agent-claude-code.md). New in 0.2 |
-| `run CONFIG.toml [--resume \| --status] [--json]` | start a run from a TOML config: write `RUN_DIR/run.json`, then run the chosen editor, which starts the server; see [run](#run) and [Tutorial: first agent run](../tutorials/first-agent-run.md). New in 0.2 |
+| `run CONFIG.toml [--resume \| --status \| --check] [--json]` | start a run from a TOML config: write `RUN_DIR/run.json`, then run the chosen editor, which starts the server; see [run](#run) and [Tutorial: first agent run](../tutorials/first-agent-run.md). New in 0.2 |
 | `self-test --base-url URL --model NAME [--prompt TEXT] [--api-key-env VAR] [--json]` | send one prompt at temperature 0 under varied batch sizes (1, 4, 8) and shared-prefix fillers (0, 256, 1024 tokens) to an OpenAI-compatible server; print each output and whether all match; see [How-to: run the 0.3 gate](../how-to/run-gate.md#serving-self-test-and-noise-floor) |
 
 Every command except `mcp` takes `--json`, which prints one JSON object on stdout instead of text. Run without a command, `astro-weights` prints the help and exits 2. `python -m astro_weights` runs the same command line, for example `python -m astro_weights inspect DIR`.
@@ -152,7 +152,7 @@ State under `RUN_DIR`: `ledger.jsonl` (budget), `record.jsonl` (run history), `j
 ## run
 
 ```text
-astro-weights run [--resume | --status] [--json] CONFIG.toml
+astro-weights run [--resume | --status | --check] [--json] CONFIG.toml
 ```
 
 `CONFIG.toml` is a TOML file. Relative paths are read from its directory. An unknown table or key, a missing required key or a bad type is an error (exit 2) that names the key.
@@ -198,6 +198,7 @@ astro-weights run [--resume | --status] [--json] CONFIG.toml
 - For `hosted`, `[limits] dollars` is the cap passed to the editor as `--max-dollars`.
 - Nothing in a run directory is ever deleted. A fresh start refuses a directory that is not empty, unless all it holds is what an aborted start of the same config wrote (`run.json`, `config.toml`, `brief.md`, `dev/`). A directory that holds a run (`record.jsonl`, `ledger.jsonl`, `jobs/` or `edits/`) is refused without `--resume`.
 - `--resume` goes on with the same ledger, record and edits; budget already used stays used. `seed`, `model_dir`, editor `kind`, editor `model` and `[limits]` must match the saved run, or it is refused with the differences. A finished run cannot be resumed. A resume rewrites `run.json` and adds `config.resume-<n>.toml`; the first `config.toml` is kept.
+- `--check` runs every check a start runs (config, items, run directory, extras, model directory, device, key variables) and exits 0 with `ok, nothing written`, or 2 with the first problem. It writes nothing and starts nothing.
 - `--status` prints the run directory, its state, editor, model and seed, the finish line, budget used / limit (with failure streaks), the stored edits and the last 10 events. It reads from disk and starts nothing. With `--json`, the same as one JSON object.
 - On `finish` the server exports the stored edits: a PEFT adapter in `RUN_DIR/export/adapter`, plus a merged GGUF when `base_gguf` is set. The record gets an `export` event (or `export_failed`; the run still finishes).
 - Editor details: [scripted](../tutorials/first-agent-run.md), [local](../how-to/agent-local-model.md), [hosted](../how-to/agent-hosted.md).

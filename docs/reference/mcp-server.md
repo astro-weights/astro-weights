@@ -256,8 +256,8 @@ Every refusal is free.
 | `edit_rejected` | `tensor`, `error` | `save_edit` refused one |
 | `edit_dropped` | `tensor` | `drop_edit` removed one |
 | `kernel_restarted` | none | a cell started a fresh kernel after one was lost |
-| `refusal` | `category`, `editor`, `model`, `detail` | a refusal from the table above, or `report_refusal` |
-| `usage` | `turn`, `model`, `tokens`, `dollars` | `report_usage` |
+| `refusal` | `category`, `editor`, `model`, `detail` | a refusal from the table above, or `report_refusal`. The built-in editors also report `output_cap` (a reply cut at the output token cap; its tool calls were not run) and `tool_error` (a call refused before the tool's own checks: unknown tool, arguments not an object, or arguments the tool's schema rejects; `detail` gives the reason and the arguments' size) |
+| `usage` | `turn`, `model`, `tokens`, `dollars`; `stop_reason` (why the reply ended, as the provider says it) and `split` (token counts by kind: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` for Claude; `prompt_tokens`, `completion_tokens` for a local model) when the editor reports them | `report_usage` |
 | `tool_unavailable` | `tool`, sometimes `error` | a work tool that cannot run was called |
 | `sandbox_unavailable` | `tool`, `error` | `exec_python` was called with no sandbox |
 | `unsafe_kernel` | none | the server started with `--unsafe-kernel` |

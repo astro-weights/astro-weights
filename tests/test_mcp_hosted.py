@@ -409,6 +409,29 @@ def test_convert_refuses_foreign_turns_and_roles() -> None:
 
 
 @pytest.mark.anyio
+async def test_replies_cut_at_the_output_cap_are_not_run(tmp_path: Path) -> None:
+    run_dir = write_run(tmp_path)
+    usage = {"input_tokens": 100, "output_tokens": 1000}
+    cut = [
+        reply(use("forward_pass", {}, f"toolu_{i}"), stop="max_tokens", usage=usage)
+        for i in range(3)
+    ]
+    client = FakeClient(*cut)
+    out = await drive(run_dir, client)
+    assert out["outcome"] == "output_cap"
+    assert used(run_dir).get("forward_passes", 0) == 0  # no cut call ever ran
+    seen = events(run_dir)
+    usage_events = [e for e in seen if e["event"] == "usage"]
+    assert [e["stop_reason"] for e in usage_events] == ["max_tokens"] * 3
+    assert usage_events[0]["split"] == usage
+    notes = [e["category"] for e in seen if e["event"] == "refusal"]
+    assert notes == ["output_cap"] * 3
+    told = client.messages.sent[1]["messages"][2]["content"][0]
+    assert told["tool_use_id"] == "toolu_0"
+    assert "output token cap" in json.dumps(told)
+
+
+@pytest.mark.anyio
 async def test_each_turn_is_capped_counted_and_charged(tmp_path: Path) -> None:
     run_dir = write_run(tmp_path)
     usage1 = {
