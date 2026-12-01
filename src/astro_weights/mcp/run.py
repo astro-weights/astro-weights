@@ -6,6 +6,8 @@ The config names the run directory, the budget, the editor and its options::
     dir = "runs/first"        # relative paths resolve against the config's folder
     seed = 0
     model_dir = "models/tiny" # optional; without it exec_python and forward_pass are off
+    task = "..."              # optional: more goal text for the editor's first message
+    dev_items = "dev.jsonl"   # optional: items the editor may try edits on (confirm format)
 
     [limits]
     forward_passes = 20
@@ -22,11 +24,13 @@ The config names the run directory, the budget, the editor and its options::
     [forward]                 # optional: device, dtype, max_new_tokens
     [export]                  # optional: rank, max_rel_residual, base_gguf, gguf_out_type
     [confirm]                 # optional, needs model_dir: items, grader, margin, max_queries,
-                              # and optional target, batch_size
+                              # and optional target, batch_size, max_cap_hit
 
 ``start`` writes ``RUN_DIR/run.json`` and a copy of the config (``config.toml``),
 then runs the editor's ``main`` on the run directory; the editor starts the server.
-Nothing in a run directory is ever deleted. A fresh start refuses a folder that is
+``task`` and ``dev_items`` go into ``RUN_DIR/brief.md``, which the editor adds
+to its first message; dev item images are copied to ``RUN_DIR/dev/`` so
+``forward_pass`` can take them by the pinned path. Nothing in a run directory is ever deleted. A fresh start refuses a folder that is
 not empty, unless all it holds is what an aborted start of the same run wrote. A
 directory that holds a run (a record, a ledger, jobs or edits) is refused unless
 ``resume`` is set, and a resume must keep the seed, model directory, editor, editor
@@ -63,7 +67,9 @@ CONFIG_COPY = "config.toml"
 HOSTED_KEY_ENV = "ANTHROPIC_API_KEY"
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # all an aborted start (checks passed, files written, editor never ran) can leave
-_ABORTED = frozenset({"run.json", CONFIG_COPY})
+BRIEF = "brief.md"
+DEV_DIR = "dev"
+_ABORTED = frozenset({"run.json", CONFIG_COPY, BRIEF, DEV_DIR})
 # any of these in a run directory means a server ran there: never overwrite it
 _STARTED = ("record.jsonl", "ledger.jsonl", "jobs", "edits")
 _SAME_ON_RESUME = ("seed", "model_dir", "editor", "model", "limits", "confirm")
@@ -75,6 +81,8 @@ _RUN: _Fields = {
     "dir": ("path", _REQUIRED),
     "seed": ("int", _REQUIRED),
     "model_dir": ("path", None),
+    "task": ("str", None),
+    "dev_items": ("path", None),
 }
 _LIMITS: _Fields = {
     "forward_passes": ("count", _REQUIRED),
@@ -106,6 +114,7 @@ _CONFIRM: _Fields = {
     "max_queries": ("positive", _REQUIRED),
     "target": ("str", None),
     "batch_size": ("positive", None),
+    "max_cap_hit": ("number", None),
 }
 # editor options map one to one onto the editor's command-line flags
 _EDITORS: dict[str, _Fields] = {
@@ -229,6 +238,8 @@ class RunSpec:
     export: Mapping[str, Any] = field(default_factory=dict)
     confirm: Mapping[str, Any] = field(default_factory=dict)
     unsafe_kernel: bool = False
+    brief: str = ""  # written to RUN_DIR/brief.md for the editor's first message
+    dev_images: tuple[tuple[str, Path], ...] = ()  # (path in RUN_DIR, source)
     text: str = field(default="", repr=False)  # the config as read, copied to the run
 
     @property
@@ -333,6 +344,7 @@ def _parse(where: str, raw: dict[str, Any], base: Path, text: str) -> RunSpec:
     except ValueError as exc:
         raise RunError(str(exc)) from None
     export.update(rank=rank, max_rel_residual=residual, gguf_out_type=out_type)
+    brief, dev_images = _make_brief(where, run["task"], run["dev_items"], base, confirm)
     return RunSpec(
         source=Path(where),
         run_dir=run_dir,
@@ -348,7 +360,71 @@ def _parse(where: str, raw: dict[str, Any], base: Path, text: str) -> RunSpec:
         confirm=confirm,
         unsafe_kernel=unsafe,
         text=text,
+        brief=brief,
+        dev_images=dev_images,
     )
+
+
+def _dev_rows(where: str, path: Path) -> list[dict[str, Any]]:
+    from astro_weights.mcp.confirm import read_items  # numpy and eval: only when used
+
+    try:
+        items = read_items(path)
+    except ValueError as exc:
+        text = str(exc).replace("confirm.items", "[run] dev_items")
+        raise RunError(f"{where}: {text}") from None
+    if items.rows is not None:
+        return items.rows
+    text = path.read_text("utf-8")  # read_items checked every line
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def _key(row: Mapping[str, Any]) -> tuple[str, str | None]:
+    image = row.get("image")
+    return row["prompt"], None if image is None else image["sha256"]
+
+
+def _make_brief(
+    where: str,
+    task: str | None,
+    dev_items: str | None,
+    base: Path,
+    confirm: Mapping[str, Any],
+) -> tuple[str, tuple[tuple[str, Path], ...]]:
+    """Text for ``brief.md`` and the dev images to copy; RunError on a bad file or
+    on dev items that are also confirm items (same id, or same prompt and image)."""
+    parts = [] if task is None else [f"Task: {task.strip()}"]
+    if dev_items is None:
+        return "\n\n".join(parts), ()
+    rows = _dev_rows(where, _path(base, dev_items))
+    if confirm:
+        held = _dev_rows(where, Path(confirm["items"]))
+        ids = {r["item_id"] for r in held}
+        keys = {_key(r) for r in held}
+        shared = [r for r in rows if r["item_id"] in ids or _key(r) in keys]
+        if shared:
+            raise RunError(
+                f"{where}: [run] dev_items shares {len(shared)} items with "
+                "[confirm] items (same item_id, or same prompt and image)"
+            )
+    images: dict[str, Path] = {}
+    lines = []
+    for row in rows:
+        out = {k: v for k, v in row.items() if k != "image"}
+        image = row.get("image")
+        if image is not None:
+            src = Path(image["path"])
+            rel = f"{DEV_DIR}/{image['sha256']}{src.suffix.lower()}"
+            images[rel] = src
+            out["image"] = {"path": rel, "sha256": image["sha256"]}
+        lines.append(json.dumps(out, ensure_ascii=False))
+    parts.append(
+        f"Dev items ({len(rows)}): yours to try edits on; confirm uses other, "
+        "held-out items. To show the model an item's image, give forward_pass "
+        '"images": one entry per prompt (generate) or text (teacher_forced), '
+        "the item's image object as written here, or null.\n" + "\n".join(lines)
+    )
+    return "\n\n".join(parts), tuple(sorted(images.items()))
 
 
 def _check_hosted(where: str, options: dict[str, Any], dollars: float) -> None:
@@ -512,6 +588,18 @@ def _write(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _write_brief(spec: RunSpec) -> None:
+    """``brief.md`` and the dev images; an image already there (same sha256 name) stays."""
+    if not spec.brief:
+        return
+    for rel, src in spec.dev_images:
+        dst = spec.run_dir / rel
+        if not dst.exists():
+            dst.parent.mkdir(exist_ok=True)
+            _write(dst, src.read_bytes())
+    _write(spec.run_dir / BRIEF, spec.brief.encode())
+
+
 def _gguf_installed() -> bool:
     return importlib.util.find_spec("gguf") is not None
 
@@ -553,6 +641,7 @@ def start(spec: RunSpec, *, resume: bool = False) -> int:
         spec.run_dir.mkdir(parents=True, exist_ok=True)
         _write(spec.run_dir / "run.json", run_json.encode())
         _write(_config_copy(spec.run_dir, resume), spec.text.encode())
+        _write_brief(spec)
     except OSError as exc:
         raise RunError(f"cannot write the run directory: {exc}") from None
     try:

@@ -253,6 +253,16 @@ async def test_tool_error_result_has_an_error_key() -> None:
 
 
 @pytest.mark.anyio
+async def test_brief_ends_the_first_message(tmp_path: Path) -> None:
+    assert loop.read_brief(tmp_path) == ""
+    (tmp_path / "brief.md").write_text("Task: terse chart summaries\n")
+    chat = scripted_chat(turn(call("finish", {"summary": "s"})))
+    await run(FakeSession(), chat, brief=loop.read_brief(tmp_path))
+    first_seen, _ = scripted_chat.seen[0]  # type: ignore[attr-defined]
+    assert first_seen[1]["content"].endswith("\n\nTask: terse chart summaries")
+
+
+@pytest.mark.anyio
 async def test_finish_ends_the_loop_and_usage_is_reported_each_turn() -> None:
     fake = FakeSession()
     fake.jobs["h1"] = [{"state": "done", "result": {"ok": True}}]

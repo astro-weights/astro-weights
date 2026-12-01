@@ -162,6 +162,8 @@ astro-weights run [--resume | --status] [--json] CONFIG.toml
 | `[run]` | `dir` | path: the run directory | required |
 | | `seed` | int | required |
 | | `model_dir` | path to the model | absent: `exec_python` and `forward_pass` are off |
+| | `task` | string: more goal text, added to the editor's first message | none |
+| | `dev_items` | path to items the editor may try edits on, same JSONL as `[confirm] items` (with optional `image`); none may be a confirm item (same `item_id`, or same prompt and image). Listed in the first message; images copied to `RUN_DIR/dev/<sha256>.<ext>` and named there by path and sha256, as `forward_pass` `images` takes them | none |
 | `[limits]` | `forward_passes`, `code_runs`, `tokens` | int >= 0 | required |
 | | `dollars` | number >= 0; must be > 0 for `hosted` | 20.0 for `hosted`, 0 for the others |
 | `[editor]` | `kind` | `scripted`, `local` or `hosted` (`hosted` needs the `hosted` extra: `pip install "astro-weights[mcp,hf,hosted]"`) | required |
@@ -184,16 +186,17 @@ astro-weights run [--resume | --status] [--json] CONFIG.toml
 | | `base_gguf` | path to the base model's GGUF; also write a merged GGUF | absent: adapter only |
 | | `gguf_out_type` | `q8_0`, `f16` or `bf16` | `q8_0` |
 | `[confirm]` | `items` | path to the confirm items, JSONL of `{"item_id", "prompt", "gold"}`, outside the run directory | the table is optional; with it, `items`, `grader`, `margin` and `max_queries` are required and `model_dir` is too |
-| | `grader` | `exact`, `choice` or `math` | |
+| | `grader` | `exact`, `choice`, `math` or `suite:<name>` | |
 | | `margin` | number from 0 below 1 | |
 | | `max_queries` | int >= 1 | |
 | | `target` | `accuracy` (beat the best by more than `margin * n` items) or `tokens` (fewer total output tokens than the best, accuracy within `margin * n` of base); match the gate's `[confirm] target` (`tokens` for `tokens_diff`) | `accuracy` |
 | | `batch_size` | int >= 1; confirm items generated at once, left-padded, for base and edit alike | 1 |
+| | `max_cap_hit` | number in [0, 1]: edits fail when a larger share of base or edited answers hit `max_new_tokens` | off |
 
-- `run CONFIG.toml` checks the config, the run directory, the extras the editor needs (`mcp`; `hf` with `model_dir`; `gguf` with `base_gguf`; `hosted` for `hosted`), that `model_dir` and `base_gguf` exist and that the key variable (`api_key_env`; `ANTHROPIC_API_KEY` for `hosted`) is set and not empty. Only then does it write `RUN_DIR/run.json` and `RUN_DIR/config.toml` (a copy of the config) and run the editor, which starts the server. The exit code is the editor's; any check that fails exits 2 and writes nothing.
+- `run CONFIG.toml` checks the config, the run directory, the extras the editor needs (`mcp`; `hf` with `model_dir`; `gguf` with `base_gguf`; `hosted` for `hosted`), that `model_dir` and `base_gguf` exist and that the key variable (`api_key_env`; `ANTHROPIC_API_KEY` for `hosted`) is set and not empty. Only then does it write `RUN_DIR/run.json`, `RUN_DIR/config.toml` (a copy of the config) and, with `task` or `dev_items`, `RUN_DIR/brief.md` and `RUN_DIR/dev/`, and run the editor, which starts the server. The exit code is the editor's; any check that fails exits 2 and writes nothing.
 - A key value given in place of a variable name in `api_key_env` is refused and never printed.
 - For `hosted`, `[limits] dollars` is the cap passed to the editor as `--max-dollars`.
-- Nothing in a run directory is ever deleted. A fresh start refuses a directory that is not empty, unless all it holds is what an aborted start of the same config wrote (`run.json`, `config.toml`). A directory that holds a run (`record.jsonl`, `ledger.jsonl`, `jobs/` or `edits/`) is refused without `--resume`.
+- Nothing in a run directory is ever deleted. A fresh start refuses a directory that is not empty, unless all it holds is what an aborted start of the same config wrote (`run.json`, `config.toml`, `brief.md`, `dev/`). A directory that holds a run (`record.jsonl`, `ledger.jsonl`, `jobs/` or `edits/`) is refused without `--resume`.
 - `--resume` goes on with the same ledger, record and edits; budget already used stays used. `seed`, `model_dir`, editor `kind`, editor `model` and `[limits]` must match the saved run, or it is refused with the differences. A finished run cannot be resumed. A resume rewrites `run.json` and adds `config.resume-<n>.toml`; the first `config.toml` is kept.
 - `--status` prints the run directory, its state, editor, model and seed, the finish line, budget used / limit (with failure streaks), the stored edits and the last 10 events. It reads from disk and starts nothing. With `--json`, the same as one JSON object.
 - On `finish` the server exports the stored edits: a PEFT adapter in `RUN_DIR/export/adapter`, plus a merged GGUF when `base_gguf` is set. The record gets an `export` event (or `export_failed`; the run still finishes).

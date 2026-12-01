@@ -23,7 +23,9 @@ weights back.
   "logprobs"], "layers": [int], "last_tokens": int, "arm": "base" | "edited"}` or
   `{"kind": "generate", "prompts": [str], "max_new_tokens": int, "arm": "base" |
   "edited" | "both", "seed": int, "temperature": float}`. Read the results in
-  `exec_python` with `forward_result(handle, key)`.
+  `exec_python` with `forward_result(handle, key)`. For an image-text model add
+  `"images"`: one `{"path", "sha256"}` or null per text or prompt, copied from the
+  dev items in the first message, if it lists any.
 - `status(handle)`: state of a job. Jobs are already waited for, so you rarely need it.
 - `finish(summary)`: end the run with a short summary of what you changed and measured.
 

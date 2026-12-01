@@ -376,6 +376,9 @@ def build_server(
         "attn", "logprobs"], "layers": [int], "last_tokens": int, "arm": "base" |
         "edited"}`` or ``{"kind": "generate", "prompts": [str], "max_new_tokens":
         int, "arm": "base" | "edited" | "both", "seed": int, "temperature": float}``.
+        Image-text models also take ``"images"``: one entry per text or prompt,
+        ``{"path", "sha256"}`` (a dev item's image, path relative to the run
+        directory) or null.
         Read arrays and full texts in exec_python with ``forward_result(handle, key)``.
         """
         if check is None:

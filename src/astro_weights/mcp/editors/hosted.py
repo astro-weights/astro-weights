@@ -52,6 +52,7 @@ from astro_weights.mcp.editors.loop import (
     Refused,
     Reply,
     Session,
+    read_brief,
     run_loop,
     system_prompt,
 )
@@ -356,7 +357,12 @@ def _server_params(run_dir: Path, unsafe: bool) -> StdioServerParameters:
 
 
 async def _drive(
-    session: Session, editor: _EditorSpec, max_turns: int, *, poll_s: float = 0.2
+    session: Session,
+    editor: _EditorSpec,
+    max_turns: int,
+    *,
+    poll_s: float = 0.2,
+    brief: str = "",
 ) -> dict[str, Any]:
     """Run the loop on an open session; the loop's summary plus turns, tokens,
     dollars and the fallback handoff (None when Claude did not refuse)."""
@@ -369,6 +375,7 @@ async def _drive(
             system=system_prompt(),
             model=chat.hosted.model,
             poll_s=poll_s,
+            brief=brief,
         )
     except _Stop as stop:
         final = await _call(session, "finish", {"summary": stop.summary})
@@ -392,7 +399,7 @@ async def _run(
     failure: LoopError | None = None
     async with Client(_server_params(run_dir, unsafe)) as client:
         try:
-            return await _drive(client, editor, max_turns)
+            return await _drive(client, editor, max_turns, brief=read_brief(run_dir))
         except LoopError as exc:  # keep it out of the transport's group
             failure = exc
     raise failure
