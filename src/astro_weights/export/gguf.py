@@ -69,20 +69,22 @@ _REFUSED_MODULE = re.compile(
     r"(?:^|\.)layers\.\d+\.(" + "|".join(map(re.escape, _REFUSED)) + r")$"
 )
 _ROUTED = re.compile(r"(?:^|\.)layers\.\d+\.mlp\.experts\.")
-# Archs whose converter keeps HF q_proj/k_proj rows as they are (Gemma 3/4
-# converters, Gemma3Model, do not permute).
+# Archs whose converter keeps HF q_proj/k_proj rows as they are (Gemma3Model
+# and Olmo2Model have no q/k permute).
 _QK_PLAIN_ARCHS = (
     "gemma3",
     "gemma4",
+    "olmo2",
     "qwen2",
     "qwen3",
     "qwen3moe",
     "qwen35",
     "qwen35moe",
 )
-# Archs whose converter reorders q/k rows (LlamaModel.permute; GraniteModel
-# inherits it). Their q/k tensors are written permuted, which needs head counts.
-_PERMUTE_ARCHS = ("llama", "granite")
+# Archs whose converter reorders q/k rows (LlamaModel.permute; GraniteModel and
+# SmolLM3Model inherit it; HF Llama/Mistral/SmolLM2 files convert as `llama`).
+# Their q/k tensors are written permuted, which needs head counts.
+_PERMUTE_ARCHS = ("llama", "granite", "smollm3")
 _QK = re.compile(r"^blk\.\d+\.attn_[qk]\.weight$")
 _BLK = re.compile(r"blk\.(\d+)\.")
 _SAMPLE = 20
@@ -349,7 +351,7 @@ def save_lora_gguf(
 ) -> None:
     """Write edit as a llama.cpp LoRA adapter GGUF (alpha = rank, so scale 1).
 
-    For `llama` and `granite`, q_proj/k_proj need `heads=(n_head, n_kv_head)`:
+    For `llama`, `granite` and `smollm3`, q_proj/k_proj need `heads=(n_head, n_kv_head)`:
     llama.cpp's converter reorders those rows, so the B rows are written in that
     order (A is unchanged). Other archs ignore `heads`.
     """

@@ -3,6 +3,7 @@ name: Docs
 on:
   push:
     branches: [main]
+    tags: ["v*"]  # release: site /docs/ builds from newest release tag
   pull_request:
 
 # Build check only. The site (landing page and these docs under /docs/) is deployed from
@@ -29,3 +30,18 @@ jobs:
           enable-cache: false
       - run: uv run --only-group docs zensical build --strict --clean
       - run: uv run --only-group docs zensical build -f zensical.blog.toml --strict --clean
+
+  # Site rebuild now, not at the daily 05:17 UTC cron. Secret SITE_DISPATCH_TOKEN: fine-grained token,
+  # repo astro-weights/astro-weights.github.io only, Actions read and write. Until it exists: notice, no fail.
+  dispatch-site:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::notice::no SITE_DISPATCH_TOKEN secret; site picks this up at the daily build"; exit 0; }
+          gh workflow run pages.yml -R astro-weights/astro-weights.github.io --ref main
