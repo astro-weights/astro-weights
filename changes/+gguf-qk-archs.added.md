@@ -1,0 +1,1 @@
+Exports q_proj/k_proj deltas for OLMo 2 (`olmo2`, rows as they are) and SmolLM3 (`smollm3`, rows permuted like `llama`) to GGUF LoRA adapters and spliced GGUFs. The how-to lists which architectures export q/k, with the llama.cpp converter class for each.

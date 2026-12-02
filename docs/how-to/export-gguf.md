@@ -35,7 +35,19 @@ blk.3.ffn_down.weight
 ```
 
 - Seven module types map to GGUF names: `mlp.down_proj` (`ffn_down`), `mlp.gate_proj` (`ffn_gate`), `mlp.up_proj` (`ffn_up`), `self_attn.q_proj` (`attn_q`), `self_attn.k_proj` (`attn_k`), `self_attn.v_proj` (`attn_v`) and `self_attn.o_proj` (`attn_output`). Other modules raise `ValueError`. The last `layers.<N>` in the name gives the block number.
-- `q_proj` and `k_proj` deltas export as they are for architectures whose converter keeps their rows in Hugging Face order: `gemma3`, `gemma4`, `qwen2`, `qwen3`, `qwen3moe`, `qwen35` and `qwen35moe`. For `llama` and `granite` (also the text model of Granite Vision) llama.cpp reorders those rows, so the export reorders `B` the same way; pass `heads=(n_head, n_kv_head)` (CLI `--heads N,KV`). `read_lora_gguf` then returns `B` in GGUF order. Any other architecture raises `ValueError` for `q_proj`/`k_proj`.
+- `q_proj` and `k_proj` deltas export for the GGUF architectures below; any other architecture raises `ValueError` for them. The export follows what llama.cpp's converter does to those rows. "Plain" architectures keep Hugging Face row order, so `B` is written as it is. "Permuted" ones are reordered by `LlamaModel.permute`, so the export reorders `B` the same way (`A` is unchanged); pass `heads=(n_head, n_kv_head)` (CLI `--heads N,KV`). `read_lora_gguf` then returns `B` in GGUF order.
+
+    | GGUF arch | Model families (HF `architectures`) | Converter class | q/k rows |
+    | --- | --- | --- | --- |
+    | `llama` | Llama 3.x (`LlamaForCausalLM`), Mistral 7B and other HF-format Mistral (`MistralForCausalLM`), SmolLM2 (`LlamaForCausalLM`) | [`LlamaModel`](https://github.com/ggml-org/llama.cpp/blob/b1b770d90d94cad9e9ea5b993bdbc383a522fb28/conversion/llama.py#L17) | permuted |
+    | `granite` | Granite 3.x (`GraniteForCausalLM`), text model of Granite Vision | [`GraniteModel`](https://github.com/ggml-org/llama.cpp/blob/b1b770d90d94cad9e9ea5b993bdbc383a522fb28/conversion/granite.py#L17) (inherits `LlamaModel`) | permuted |
+    | `smollm3` | SmolLM3 (`SmolLM3ForCausalLM`) | [`SmolLM3Model`](https://github.com/ggml-org/llama.cpp/blob/b1b770d90d94cad9e9ea5b993bdbc383a522fb28/conversion/llama.py#L426) (inherits `LlamaModel`) | permuted |
+    | `olmo2` | OLMo 2 (`Olmo2ForCausalLM`) | [`Olmo2Model`](https://github.com/ggml-org/llama.cpp/blob/b1b770d90d94cad9e9ea5b993bdbc383a522fb28/conversion/olmo.py#L48) (no permute) | plain |
+    | `gemma3`, `gemma4` | Gemma 3, Gemma 4 | `Gemma3Model` and its Gemma 4 sibling (no permute) | plain |
+    | `qwen2`, `qwen3`, `qwen3moe`, `qwen35`, `qwen35moe` | Qwen 2 to 3.5 | Qwen converters (no permute) | plain |
+
+    Links point at llama.cpp commit `b1b770d` (v1.0.0). Native-format Mistral files (`MistralModel`, GGUF arch `mistral3` or `llama`, no permute) are not a supported source; export from the Hugging Face checkpoint.
+
 - Gemma 4 models with `num_kv_shared_layers` in their config (the E2B and E4B models, for example) reuse keys and values from earlier layers in their last layers. In transformers those layers have no `k_proj` or `v_proj`, so an edit to them has no module to apply to; edit `q_proj`, `o_proj` or the MLP there instead.
 - `architecture` (the third argument) is written to `general.architecture`.
 - Alpha equals the edit rank, so the LoRA scale is 1. `read_lora_gguf` returns the raw factors without the scale applied: delta = `(alpha / rank) * B @ A`.
