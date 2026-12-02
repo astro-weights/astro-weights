@@ -116,7 +116,7 @@ model.layers.1.mlp.down_proj: rounding error 0.00221 of the factors in the model
 
 Each row is one real checkpoint run end to end on a CPU: a rank-1 edit on one layer's `mlp.down_proj` applied with `runners.hf.apply`, saved with `save_peft` and loaded with plain `peft`, then exported with `astro-weights export --gguf` and loaded with `llama-cli --lora` on an f16 base GGUF. Each step changed the greedy output of the prompt `The capital of France is`. The PEFT output matched the `apply` output exactly, and `llama-completion --lora` (same llama.cpp build) gave the same continuation.
 
-The checks used ungated mirrors, so no licence click-through was needed. The upstream licence still applies to the mirror.
+Checks used the unsloth mirrors. The upstream licence applies to them.
 
 | Model | Revision | Upstream licence | Edited module | apply | PEFT | GGUF |
 | --- | --- | --- | --- | --- | --- | --- |
