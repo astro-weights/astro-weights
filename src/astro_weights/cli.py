@@ -1654,7 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N,KV",
         type=_heads,
         help="with --gguf: attention heads and KV heads; needed for q_proj/k_proj "
-        "on llama and granite",
+        "on llama, granite and smollm3",
     )
     p.add_argument(
         "--card", metavar="LICENSE", help="write README.md into DIR with this license"
