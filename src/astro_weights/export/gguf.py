@@ -36,10 +36,12 @@ except ModuleNotFoundError as e:
 SUFFIXES = {
     "mlp.down_proj": "ffn_down",
     "mlp.gate_proj": "ffn_gate",
+    "mlp.gate_up_proj": "ffn_up",  # Phi-3/4 fused [gate; up]; converter keeps it as is
     "mlp.up_proj": "ffn_up",
     "self_attn.k_proj": "attn_k",
     "self_attn.o_proj": "attn_output",
     "self_attn.q_proj": "attn_q",
+    "self_attn.qkv_proj": "attn_qkv",  # Phi-3/4 fused [q; k; v]; converter keeps it
     "self_attn.v_proj": "attn_v",
 }
 SUFFIX_A = ".lora_a"
@@ -47,7 +49,7 @@ SUFFIX_B = ".lora_b"
 OUT_TYPES = {"q8_0": Q.Q8_0, "f16": Q.F16, "bf16": Q.BF16}
 _MODULE = re.compile(
     r"(?:^|\.)layers\.(\d+)\.("
-    r"mlp\.(?:down|gate|up)_proj|self_attn\.[qkvo]_proj)$"
+    r"mlp\.(?:down|gate|up|gate_up)_proj|self_attn\.(?:[qkvo]|qkv)_proj)$"
 )
 # Archs whose converter keeps HF q_proj/k_proj rows as they are (Gemma3Model
 # and Olmo2Model have no q/k permute).

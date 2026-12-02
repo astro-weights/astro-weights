@@ -34,7 +34,8 @@ blk.3.ffn_down.weight
 (32, 1) (1, 96) 1.0
 ```
 
-- Seven module types map to GGUF names: `mlp.down_proj` (`ffn_down`), `mlp.gate_proj` (`ffn_gate`), `mlp.up_proj` (`ffn_up`), `self_attn.q_proj` (`attn_q`), `self_attn.k_proj` (`attn_k`), `self_attn.v_proj` (`attn_v`) and `self_attn.o_proj` (`attn_output`). Other modules raise `ValueError`. The last `layers.<N>` in the name gives the block number.
+- Nine module types map to GGUF names: `mlp.down_proj` (`ffn_down`), `mlp.gate_proj` (`ffn_gate`), `mlp.up_proj` (`ffn_up`), `self_attn.q_proj` (`attn_q`), `self_attn.k_proj` (`attn_k`), `self_attn.v_proj` (`attn_v`), `self_attn.o_proj` (`attn_output`) and the Phi-3/Phi-4 fused `self_attn.qkv_proj` (`attn_qkv`) and `mlp.gate_up_proj` (`ffn_up`). Other modules raise `ValueError`. The last `layers.<N>` in the name gives the block number.
+- Phi-3 and Phi-4 (`phi3`) keep both fused tensors fused: llama.cpp's [`Phi3MiniModel`](https://github.com/ggml-org/llama.cpp/blob/b1b770d90d94cad9e9ea5b993bdbc383a522fb28/conversion/phi.py#L41) does not override `modify_tensors`, so the Hugging Face rows (`[q; k; v]` and `[gate; up]`) are written as they are. `B` has `q + k + v` rows for `qkv_proj` and `2 * intermediate_size` rows for `gate_up_proj`; there is no permute and no `heads` argument.
 - `q_proj` and `k_proj` deltas export for the GGUF architectures below; any other architecture raises `ValueError` for them. The export follows what llama.cpp's converter does to those rows. "Plain" architectures keep Hugging Face row order, so `B` is written as it is. "Permuted" ones are reordered by `LlamaModel.permute`, so the export reorders `B` the same way (`A` is unchanged); pass `heads=(n_head, n_kv_head)` (CLI `--heads N,KV`). `read_lora_gguf` then returns `B` in GGUF order.
 
     | GGUF arch | Model families (HF `architectures`) | Converter class | q/k rows |
