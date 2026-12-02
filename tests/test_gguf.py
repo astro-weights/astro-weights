@@ -127,7 +127,7 @@ def test_projection_names_exist_in_gguf_py() -> None:
     "module",
     [
         "model.layers.0.mlp.shared_expert",
-        "model.layers.0.self_attn.qkv_proj",
+        "model.layers.0.self_attn.query_key_value",
         "model.mlp.down_proj",
         "model.layers.x.mlp.down_proj",
     ],

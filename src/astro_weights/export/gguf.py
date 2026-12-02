@@ -36,6 +36,7 @@ except ModuleNotFoundError as e:
 SUFFIXES = {
     "mlp.down_proj": "ffn_down",
     "mlp.gate_proj": "ffn_gate",
+    "mlp.gate_up_proj": "ffn_up",  # Phi-3/4 fused [gate; up]; converter keeps it as is
     "mlp.shared_expert.down_proj": "ffn_down_shexp",
     "mlp.shared_expert.gate_proj": "ffn_gate_shexp",
     "mlp.shared_expert.up_proj": "ffn_up_shexp",
@@ -43,6 +44,7 @@ SUFFIXES = {
     "self_attn.k_proj": "attn_k",
     "self_attn.o_proj": "attn_output",
     "self_attn.q_proj": "attn_q",
+    "self_attn.qkv_proj": "attn_qkv",  # Phi-3/4 fused [q; k; v]; converter keeps it
     "self_attn.v_proj": "attn_v",
 }
 SUFFIX_A = ".lora_a"
@@ -50,7 +52,8 @@ SUFFIX_B = ".lora_b"
 OUT_TYPES = {"q8_0": Q.Q8_0, "f16": Q.F16, "bf16": Q.BF16}
 _MODULE = re.compile(
     r"(?:^|\.)layers\.(\d+)\.("
-    r"mlp\.(?:shared_expert\.)?(?:down|gate|up)_proj|self_attn\.[qkvo]_proj)$"
+    r"mlp\.(?:shared_expert\.)?(?:down|gate|up)_proj|mlp\.gate_up_proj|"
+    r"self_attn\.(?:[qkvo]|qkv)_proj)$"
 )
 # Modules the converter does not copy as they are. Value: why export refuses.
 _REORDERED_V = (
