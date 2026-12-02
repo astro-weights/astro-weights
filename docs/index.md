@@ -44,4 +44,6 @@ pip install "astro-weights[hf]"
 | Every public function and type | [Reference](reference/index.md) |
 | Why the output is LoRA | [Explanation: why LoRA](explanation/why-lora.md) |
 
+To serve a model with an adapter, see the [gravity Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/).
+
 Source code, issues and the changelog are on [GitHub](https://github.com/astro-weights/astro-weights).

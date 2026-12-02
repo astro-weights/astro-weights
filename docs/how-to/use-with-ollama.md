@@ -64,3 +64,5 @@ llama-server -m base.gguf --lora adapter.gguf
 ```
 
 Write `adapter.gguf` with `astro-weights export ADAPTER --gguf adapter.gguf --arch ARCH`; see [How-to: export GGUF and a model card](export-gguf.md).
+
+To pin the adapter by sha256 and get a receipt with every answer in eval mode, run it on gravity, our llama.cpp fork: see the [gravity Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/).
