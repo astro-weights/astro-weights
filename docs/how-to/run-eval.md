@@ -222,7 +222,7 @@ With `max_new_tokens=6` every output hits the cap, so the report warns that the 
 
 ## Serve arms over HTTP
 
-`astro_weights.runners.endpoint` runs an arm against an OpenAI-compatible server (llama-server, vLLM) with the standard library only: no torch and no extra. Serve the base and the edit under two model names and call it once per name.
+`astro_weights.runners.endpoint` runs an arm against an OpenAI-compatible server (llama-server, vLLM) with the standard library only: no torch and no extra. Serve the base and the edit under two model names and call it once per name. To start a server that pins the adapter by sha256, see the [gravity Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/).
 
 ```python
 from astro_weights.eval import grade_exact
