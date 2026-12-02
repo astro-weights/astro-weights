@@ -91,3 +91,19 @@ def tiny_phi3() -> Any:
         pad_token_id=0,
     )
     return transformers.Phi3ForCausalLM(config).eval()
+
+
+@pytest.fixture
+def tiny_qwen_moe() -> Any:
+    """Text-only Qwen3.5 MoE: shared expert and linear-attention layers."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.Qwen3_5MoeTextConfig(
+        **{k: v for k, v in _QWEN_TEXT.items() if k != "intermediate_size"},
+        num_experts=4,
+        num_experts_per_tok=2,
+        moe_intermediate_size=16,
+        shared_expert_intermediate_size=24,
+    )
+    return transformers.Qwen3_5MoeForCausalLM(config).eval()

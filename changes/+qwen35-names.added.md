@@ -1,0 +1,1 @@
+GGUF export maps the Qwen3.5 MoE shared-expert modules (`mlp.shared_expert.{gate,up,down}_proj`) to `ffn_{gate,up,down}_shexp` (#162). The linear-attention modules (`linear_attn.in_proj_*`, `out_proj`) and the routed experts refuse GGUF export with the reason, because llama.cpp's converter reorders or merges them; `linear_attn.out_proj` now qualifies for `scripted_arm` (#164).
