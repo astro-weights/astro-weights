@@ -16,7 +16,9 @@ except ModuleNotFoundError as e:
         name=e.name,
     ) from e
 
-_WRITER = re.compile(r"(?:^|\.)layers\.(\d+)\.(?:self_attn\.o_proj|mlp\.down_proj)$")
+_WRITER = re.compile(
+    r"(?:^|\.)layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.out_proj|mlp\.down_proj)$"
+)
 
 
 def scripted_arm(
@@ -39,15 +41,15 @@ def scripted_arm(
     that module, in the same module order as `like`. `strength` 1.0 removes the
     direction from the module's output entirely.
 
-    Only modules that write the residual stream qualify: `self_attn.o_proj` and
-    `mlp.down_proj`. Any other module in `like` raises `ValueError`. The result
+    Only modules that write the residual stream qualify: `self_attn.o_proj`,
+    `linear_attn.out_proj` and `mlp.down_proj`. Any other module in `like` raises `ValueError`. The result
     is deterministic. The model is not modified.
     """
     for d in like.deltas:
         if not _WRITER.search(d.module):
             raise ValueError(
                 f"{d.module}: output is not in the residual stream; only "
-                "self_attn.o_proj and mlp.down_proj qualify"
+                "self_attn.o_proj, linear_attn.out_proj and mlp.down_proj qualify"
             )
     names = resolve_modules(model, like)
     layer_of = {}

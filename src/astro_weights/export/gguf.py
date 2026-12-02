@@ -36,6 +36,9 @@ except ModuleNotFoundError as e:
 SUFFIXES = {
     "mlp.down_proj": "ffn_down",
     "mlp.gate_proj": "ffn_gate",
+    "mlp.shared_expert.down_proj": "ffn_down_shexp",
+    "mlp.shared_expert.gate_proj": "ffn_gate_shexp",
+    "mlp.shared_expert.up_proj": "ffn_up_shexp",
     "mlp.up_proj": "ffn_up",
     "self_attn.k_proj": "attn_k",
     "self_attn.o_proj": "attn_output",
@@ -47,8 +50,25 @@ SUFFIX_B = ".lora_b"
 OUT_TYPES = {"q8_0": Q.Q8_0, "f16": Q.F16, "bf16": Q.BF16}
 _MODULE = re.compile(
     r"(?:^|\.)layers\.(\d+)\.("
-    r"mlp\.(?:down|gate|up)_proj|self_attn\.[qkvo]_proj)$"
+    r"mlp\.(?:shared_expert\.)?(?:down|gate|up)_proj|self_attn\.[qkvo]_proj)$"
 )
+# Modules the converter does not copy as they are. Value: why export refuses.
+_REORDERED_V = (
+    "llama.cpp's converter reorders the V heads of linear attention (grouped by "
+    "K head to tiled) when linear_num_key_heads != linear_num_value_heads, as in "
+    "every released Qwen3.5 model"
+)
+_REFUSED = {
+    "linear_attn.in_proj_qkv": _REORDERED_V + ", and merges it with in_proj_z",
+    "linear_attn.in_proj_z": _REORDERED_V + ", and merges it with in_proj_qkv",
+    "linear_attn.in_proj_a": _REORDERED_V + ", and merges it with in_proj_b",
+    "linear_attn.in_proj_b": _REORDERED_V + ", and merges it with in_proj_a",
+    "linear_attn.out_proj": _REORDERED_V + " (it reorders the input columns)",
+}
+_REFUSED_MODULE = re.compile(
+    r"(?:^|\.)layers\.\d+\.(" + "|".join(map(re.escape, _REFUSED)) + r")$"
+)
+_ROUTED = re.compile(r"(?:^|\.)layers\.\d+\.mlp\.experts\.")
 # Archs whose converter keeps HF q_proj/k_proj rows as they are (Gemma 3/4
 # converters, Gemma3Model, do not permute).
 _QK_PLAIN_ARCHS = (
@@ -223,6 +243,16 @@ def gguf_tensor_name(module: str) -> str:
     # anchored at the end, so the last "layers.<N>" wins
     m = _MODULE.search(module)
     if m is None:
+        if r := _REFUSED_MODULE.search(module):
+            raise ValueError(
+                f"{module!r}: cannot be exported to GGUF: {_REFUSED[r.group(1)]}"
+            )
+        if _ROUTED.search(module):
+            raise ValueError(
+                f"{module!r}: routed experts are fused 3-D tensors "
+                "(experts x out x in), which a rank-r delta does not cover; "
+                "only the shared expert (mlp.shared_expert.*) can be exported"
+            )
         raise ValueError(
             f"unsupported module {module!r}; expected 'layers.<N>.<suffix>' with "
             f"suffix one of {sorted(SUFFIXES)}"
@@ -281,6 +311,18 @@ def _check_qk_arch(
     )
 
 
+def _check_shexp_arch(arch: str, names: Iterable[str]) -> None:
+    """Refuse shared-expert tensors for an arch gguf-py knows without them (dense)."""
+    ids = [k for k, v in gguf.MODEL_ARCH_NAMES.items() if v == arch]
+    if not ids:
+        return
+    known = {gguf.TENSOR_NAMES[t] for t in gguf.MODEL_TENSORS[ids[0]]}
+    for n in names:
+        key = re.sub(r"^blk\.\d+", "blk.{bid}", n).removesuffix(".weight")
+        if "_shexp" in key and key not in known:
+            raise ValueError(f"architecture {arch!r} has no shared-expert tensor {n}")
+
+
 def _lora_tensor_names(
     edit: Edit, architecture: str, heads: tuple[int, int] | None = None
 ) -> dict[str, str]:
@@ -288,6 +330,7 @@ def _lora_tensor_names(
     names = {d.module: gguf_tensor_name(d.module) for d in edit.deltas}
     if len(set(names.values())) != len(names):
         raise ValueError("two modules map to the same GGUF tensor")
+    _check_shexp_arch(architecture, names.values())
     use = _check_qk_arch(architecture, names.values(), heads)
     if use is not None:
         for d in edit.deltas:
