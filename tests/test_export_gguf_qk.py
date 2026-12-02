@@ -78,7 +78,7 @@ def test_permute_is_linear_in_the_delta() -> None:
     )
 
 
-@pytest.mark.parametrize("arch", ["granite", "llama"])
+@pytest.mark.parametrize("arch", ["granite", "llama", "smollm3"])
 def test_save_lora_permutes_b_only(tmp_path: Path, arch: str) -> None:
     q, k = _qk()
     out = tmp_path / "a.gguf"
@@ -103,11 +103,15 @@ def test_save_lora_needs_heads_and_even_rows(tmp_path: Path) -> None:
 
 def test_unknown_arch_and_plain_archs(tmp_path: Path) -> None:
     edit = Edit(_qk(), "org/m")
-    with pytest.raises(ValueError, match="llama, granite"):
-        save_lora_gguf(edit, tmp_path / "a.gguf", "mistral", heads=(N_HEAD, N_KV))
-    save_lora_gguf(edit, tmp_path / "q.gguf", "qwen3", heads=(N_HEAD, N_KV))
-    got, _ = read_lora_gguf(tmp_path / "q.gguf")
-    np.testing.assert_array_equal(got["blk.0.attn_q.weight"][0], edit.deltas[0].B)
+    with pytest.raises(ValueError, match="llama, granite, smollm3"):
+        # mistral3: native-format Mistral only; not exported (no HF converter path checked)
+        save_lora_gguf(edit, tmp_path / "a.gguf", "mistral3", heads=(N_HEAD, N_KV))
+    for arch in ("qwen3", "olmo2"):  # rows as they are
+        out = tmp_path / f"{arch}.gguf"
+        save_lora_gguf(edit, out, arch, heads=(N_HEAD, N_KV))
+        got, _ = read_lora_gguf(out)
+        np.testing.assert_array_equal(got["blk.0.attn_q.weight"][0], edit.deltas[0].B)
+        np.testing.assert_array_equal(got["blk.0.attn_k.weight"][0], edit.deltas[1].B)
 
 
 def _granite_base(path: Path, w: dict[str, np.ndarray], heads: bool = True) -> None:
@@ -158,7 +162,7 @@ def test_splice_refusals(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="head_count"):
         splice_gguf(nohead, tmp_path / "o.gguf", {"blk.0.attn_q.weight": q + 1})
     other = tmp_path / "other.gguf"
-    wr = gguf.GGUFWriter(other, "mistral")
+    wr = gguf.GGUFWriter(other, "mistral3")
     wr.add_tensor("blk.0.attn_q.weight", q)
     wr.write_header_to_file()
     wr.write_kv_data_to_file()
