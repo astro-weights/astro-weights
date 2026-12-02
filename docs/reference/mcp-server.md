@@ -70,7 +70,7 @@ Per client: [Claude Code](../how-to/agent-claude-code.md), [Codex](../how-to/age
 | `kernel` | object: `timeout_s` (number > 0), `mem_gib` (int >= 1, Linux only), `allow_nested_userns` (bool: sandbox with bwrap older than 0.8) | `600.0`, `16`, `false` |
 | `forward` | object: `device` (`auto`, `cpu`, `cuda`, `mps`; `auto` picks `cuda`, then `mps`, then `cpu`), `dtype` (`auto`, `float32`, `bfloat16`, `float16`), `max_new_tokens` (int from 1 to 32768) | `auto`, `auto`, `4096` |
 | `export` | object: `rank` (int >= 1), `max_rel_residual` (finite number >= 0), `base_gguf` (path, relative to `RUN_DIR` or absolute), `gguf_out_type` (`q8_0`, `f16`, `bf16`) | `8`, `0.05`, absent, `q8_0` |
-| `confirm` | object: `items` (JSONL of `item_id`, `prompt`, `gold`; outside `RUN_DIR`), `grader` (`exact`, `choice`, `math`), `margin` (number from 0 below 1, in items correct per item), `max_queries` (int >= 1), all required, and `model_dir` too; optional `target` (`accuracy`, default, or `tokens`), `batch_size` (int >= 1, default 1) and `max_cap_hit` (number in [0, 1]: a query fails when a larger share of the edited or the base model's confirm answers hit the generation cap; absent: off) | absent: no `confirm` tool |
+| `confirm` | object: `items` (JSONL of `item_id`, `prompt`, `gold`, with an optional `image`; outside `RUN_DIR`), `grader` (`exact`, `choice`, `math` or `suite:<name>`), `margin` (number from 0 below 1, in items correct per item), `max_queries` (int >= 1), all required, and `model_dir` too; optional `target` (`accuracy`, default, or `tokens`), `batch_size` (int >= 1, default 1) and `max_cap_hit` (number in [0, 1]: a query fails when a larger share of the edited or the base model's confirm answers hit the generation cap; absent: off) | absent: no `confirm` tool |
 
 An unknown key inside `kernel`, `forward` or `export` is an error.
 
@@ -138,7 +138,7 @@ A cell that raises still ends `done`, with `ok: false`, and costs 1 `code_runs`.
 
 ### `forward_pass`
 
-Runs the model in the server process, on the base or the edited weights. The model loads with `AutoModelForCausalLM`, or with `AutoModelForImageTextToText` when the causal LM class does not map its config (Granite Vision, for example); such a model runs on text alone. The request is checked in the tool call; a bad one is refused for free and leaves no job. An unknown key is refused.
+Runs the model in the server process, on the base or the edited weights. The model loads with `AutoModelForCausalLM`, or with `AutoModelForImageTextToText` when the causal LM class does not map its config (Granite Vision, for example); only such a model takes `images` (below). The request is checked in the tool call; a bad one is refused for free and leaves no job. An unknown key is refused.
 
 `"kind": "teacher_forced"`:
 
@@ -149,6 +149,7 @@ Runs the model in the server process, on the base or the edited weights. The mod
 | `layers` | list of layer indices, no repeats | `[]`; required for `hidden`, `mlp` and `attn` |
 | `last_tokens` | int from 1 to 32768 | `36` |
 | `arm` | `base` or `edited` | required |
+| `images` | list with one entry per text: `null` or `{"path", "sha256"}` | absent: text only |
 
 `"kind": "generate"`:
 
@@ -157,6 +158,7 @@ Runs the model in the server process, on the base or the edited weights. The mod
 | `prompts` | non-empty list of non-blank strings, at most 512 | required |
 | `max_new_tokens` | int from 1 to `forward.max_new_tokens` of `run.json` | required |
 | `arm` | `base`, `edited` or `both` | required |
+| `images` | list with one entry per prompt: `null` or `{"path", "sha256"}` | absent: text only |
 | `seed` | int from 0 to 2**63 - 1 | `0` |
 | `temperature` | finite number >= 0; 0 is greedy | `0.0` |
 
@@ -166,6 +168,8 @@ Limits on a request:
 - `teacher_forced`: `len(texts) * last_tokens` at most 4000000.
 - `attn`: at most 2 texts of at most 2048 tokens each, full attention layers only, and `texts * layers * heads * max_tokens**2` at most 268435456 (2**28).
 - `arm` `edited` or `both` needs at least one stored edit.
+- `images`: at most 64 images per request, each at most 32 MiB, png, jpeg or webp. `path` is relative to the run directory, without `..`, and must stay inside it. `sha256` is 64 lowercase hex digits; the file is checked against it in the tool call and again when the job loads it. A model that is not image-text refuses the request.
+- With an image, the text or prompt is the user message of the processor's chat template, and token counts, positions and results include the image tokens.
 
 Job `result` for `teacher_forced`: `kind`, `arm`, `n`, `total_tokens`, `last_tokens`, `edits` (weight name to sha256 of the edit applied), `arrays` (key to shape) and `keys`. Array keys: `hidden_l<layer>`, `mlp_l<layer>`, `attn_l<layer>_t<text>`, `logprobs_top_ids`, `logprobs_top`, `logprobs_target`.
 
@@ -200,6 +204,8 @@ Only with `confirm` in `run.json`. One query scores the stored edits on the conf
 - A query counts toward `confirm.max_queries` once it has a `confirm_result` event. A query the server was killed in gets one `confirm_interrupted` event at the next start and does not count.
 - Past `confirm.max_queries` the call is refused and nothing is queued.
 - The items file is read by the server at start. The kernel sandbox cannot read it and no tool returns it.
+- An item may carry one pinned image: `"image": {"path", "sha256"}`, `path` relative to the items file's directory and inside it. The file's sha256 and format (png, jpeg or webp) are checked at start. Image items run one at a time, whatever `batch_size` says, and need an image-text model.
+- `grader` `suite:<name>` uses a regression suite's grader (`suite:chartnet_csv`, for example). It scores each item from 0 to 1, so the score is a sum of fractions; it is compared with the margin exactly, as the item counts are.
 
 ### Editor-only tools
 

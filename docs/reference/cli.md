@@ -185,7 +185,7 @@ astro-weights run [--resume | --status] [--json] CONFIG.toml
 | | `max_rel_residual` | number >= 0 | 0.05 |
 | | `base_gguf` | path to the base model's GGUF; also write a merged GGUF | absent: adapter only |
 | | `gguf_out_type` | `q8_0`, `f16` or `bf16` | `q8_0` |
-| `[confirm]` | `items` | path to the confirm items, JSONL of `{"item_id", "prompt", "gold"}`, outside the run directory | the table is optional; with it, `items`, `grader`, `margin` and `max_queries` are required and `model_dir` is too |
+| `[confirm]` | `items` | path to the confirm items, JSONL of `{"item_id", "prompt", "gold"}` with an optional `image` (`{"path", "sha256"}`, `path` relative to the items file's directory), outside the run directory | the table is optional; with it, `items`, `grader`, `margin` and `max_queries` are required and `model_dir` is too |
 | | `grader` | `exact`, `choice`, `math` or `suite:<name>` | |
 | | `margin` | number from 0 below 1 | |
 | | `max_queries` | int >= 1 | |

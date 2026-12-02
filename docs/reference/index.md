@@ -22,6 +22,8 @@ This page is built from the docstrings on every docs build.
 
 ::: astro_weights.runners.scripted_arm
 
+::: astro_weights.runners.residual
+
 ::: astro_weights.directions
 
 ::: astro_weights.eval
