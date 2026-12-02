@@ -1,6 +1,8 @@
 """Apply and remove an Edit on a transformers model through PEFT."""
 
 import math
+import re
+import warnings
 from typing import Any
 
 from astro_weights.edits import Edit
@@ -20,6 +22,7 @@ except ModuleNotFoundError as e:
 
 # Only the `layers` anchor is recognized.
 _ANCHOR = "layers"
+_KV_PROJ = re.compile(r"layers\.(\d+)\.self_attn\.[kv]_proj$")
 
 
 def _tail(name: str) -> tuple[str, ...] | None:
@@ -43,6 +46,24 @@ def _check_plain(model: nn.Module) -> None:
         raise ValueError(msg)
 
 
+def _kv_shared_hits(model: nn.Module, names: list[str]) -> list[str]:
+    """Names of `k_proj`/`v_proj` in layers that reuse K/V from an earlier layer.
+
+    Gemma 4 (and Gemma 3n) configs set `num_kv_shared_layers`: the last N layers
+    take K and V from an earlier layer, so their own `k_proj`/`v_proj` never run.
+    """
+    text = getattr(model, "config", None)
+    text = text.get_text_config() if text is not None else None
+    n = getattr(text, "num_kv_shared_layers", 0) or 0
+    first = getattr(text, "num_hidden_layers", 0) - n
+    hits = []
+    for name in names:
+        m = _KV_PROJ.search(name)
+        if n > 0 and m and int(m[1]) >= first:
+            hits.append(name)
+    return hits
+
+
 def resolve_modules(model: nn.Module, edit: Edit) -> dict[str, str]:
     """Map each edit module name to the model's name for the same linear layer.
 
@@ -52,13 +73,34 @@ def resolve_modules(model: nn.Module, edit: Edit) -> dict[str, str]:
     `layers.<int>` onward, among linear layers of the edit's shape. No match,
     or more than one, raises: a wrong guess would edit the wrong layer. A model
     that already carries an adapter raises too.
+
+    A `k_proj` or `v_proj` in a KV-shared layer (see `_kv_shared_hits`) has no
+    effect on the output: it resolves with a `UserWarning` naming the modules.
+    Recent transformers builds no such module; the edit then raises
+    `ValueError` with that reason, since there is nothing to wrap.
     """
     _check_plain(model)
     # named_modules() yields a module registered under two names only once
     modules = dict(model.named_modules())
     live = {n: m for n, m in modules.items() if isinstance(m, nn.Linear)}
     others = {n: m for n, m in modules.items() if n and n not in live}
-    return _resolve(live, edit, others)
+    shared = _kv_shared_hits(model, [d.module for d in edit.deltas])
+    for module in shared:
+        if not any(_matches(n, module, _tail(module)) for n in live):
+            raise ValueError(
+                f"{module}: this layer reuses K/V from an earlier layer, so the "
+                "model has no k_proj/v_proj here and an edit would have no effect"
+            )
+    resolved = _resolve(live, edit, others)
+    if shared:
+        hits = sorted(resolved[m] for m in shared)
+        warnings.warn(
+            f"{', '.join(hits)}: these layers reuse K/V from an earlier layer "
+            "(num_kv_shared_layers), so an edit on k_proj/v_proj has no effect",
+            UserWarning,
+            stacklevel=2,
+        )
+    return resolved
 
 
 def _base_linears(peft_model: PeftModel) -> dict[str, nn.Linear]:

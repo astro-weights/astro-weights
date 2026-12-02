@@ -74,6 +74,35 @@ def tiny_qwen_vl() -> Any:
 
 
 @pytest.fixture
+def tiny_gemma4() -> Any:
+    """Gemma 4 text model, 4 layers; layers 2 and 3 reuse K/V (`num_kv_shared_layers`)."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "Gemma4TextConfig"):
+        pytest.skip(
+            "transformers has no Gemma 4 (lowest supported version predates it)"
+        )
+    torch.manual_seed(0)
+    config = transformers.Gemma4TextConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        global_head_dim=8,
+        num_kv_shared_layers=2,
+        layer_types=["sliding_attention", "full_attention"] * 2,
+        sliding_window=8,
+        hidden_size_per_layer_input=8,
+        vocab_size_per_layer_input=64,
+        max_position_embeddings=64,
+    )
+    return transformers.Gemma4ForCausalLM(config).eval()
+
+
+@pytest.fixture
 def tiny_phi3() -> Any:
     """Phi-3: fused `self_attn.qkv_proj` [64, 32] and `mlp.gate_up_proj` [128, 32]."""
     torch = pytest.importorskip("torch")

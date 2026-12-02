@@ -111,3 +111,9 @@ Output:
 {'model.layers.1.mlp.down_proj': '0.0022'}
 model.layers.1.mlp.down_proj: rounding error 0.00221 of the factors in the model dtype exceeds max_rounding_error 0.001
 ```
+
+## Gemma 4: KV-shared layers
+
+Gemma 4 sets `num_kv_shared_layers` in its text config. The last N layers take K and V from an earlier layer of the same attention type, so their own `k_proj` and `v_proj` never run: an edit on them cannot change the output. On Gemma 4 E4B (`num_hidden_layers` 42, `num_kv_shared_layers` 18) that is layers 24 to 41. Layers 0 to 23 are not affected, and neither are `q_proj`, `o_proj` or the MLP in any layer.
+
+The checkpoint still holds those weights, but transformers does not build the modules. `resolve_modules`, `apply` and `merged_weights` raise `ValueError` for such an edit module, with that reason. If a model does carry the modules, they resolve with a `UserWarning` naming them. To edit K or V, target a layer below the first shared one.
