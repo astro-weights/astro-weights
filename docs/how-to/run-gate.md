@@ -117,7 +117,7 @@ Put the 20 confirm-split record files in one directory, `[confirm] controls` in 
 
 Two baselines go into the report, not into the verdict. List their test-split records under `[arms]` as `scripted`, `prompt` and `edit_prompt`.
 
-Scripted arm: `runners.scripted_arm.scripted_arm` builds a closed-form difference-of-means `project_out` edit on the modules the agent's edit touches, at zero API cost. Only `self_attn.o_proj` and `mlp.down_proj` qualify. Needs the `hf` extra and token ids of two text sets: one showing the behaviour to remove, one the contrast.
+Scripted arm: `runners.scripted_arm.scripted_arm` builds a closed-form difference-of-means `project_out` edit on the modules the agent's edit touches, at zero API cost. Only `self_attn.o_proj`, `linear_attn.out_proj` (Qwen3.5 linear-attention layers) and `mlp.down_proj` qualify. Needs the `hf` extra and token ids of two text sets: one showing the behaviour to remove, one the contrast.
 
 ```python
 from astro_weights.runners.scripted_arm import scripted_arm
