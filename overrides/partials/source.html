@@ -1,0 +1,17 @@
+{#- Repo link: theme partial (zensical-ui 0.0.42) + facts written at build time from extra.repo_facts
+    (site repo scripts/build-site.sh). The theme fetches facts in the browser only with a "github" consent,
+    which our banner never asks, so without this the count never shows. Static facts need no consent. -#}
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    {% set icon = config.theme.icon.repo or "fontawesome/brands/git-alt" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </div>
+  <div class="md-source__repository">
+    {{ config.repo_name }}
+    {%- if config.extra.repo_facts %}
+    <ul class="md-source__facts">
+      {%- for k in ["version", "stars", "forks"] if config.extra.repo_facts[k] is defined %}<li class="md-source__fact md-source__fact--{{ k }}">{{ config.extra.repo_facts[k] }}</li>{% endfor %}
+    </ul>
+    {%- endif %}
+  </div>
+</a>
