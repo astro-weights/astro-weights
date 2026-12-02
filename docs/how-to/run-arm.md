@@ -23,7 +23,7 @@ out = "out/base.jsonl"
 {"item_id": "i0", "prompt": "What is 2 + 2?", "gold": "4"}
 ```
 
-`grader` is `exact`, `choice` or `math` (`math` needs `pip install "astro-weights[eval]"`). Other kinds: `suites` (regression suites) and `bfcl` (BFCL multi-turn tasks). Unknown, missing or mistyped key exits 2 and names key, so misspelt setting never falls back to default.
+`grader` is `exact`, `choice` or `math` (`math` needs `pip install "astro-weights[eval]"`). Other kinds: `suites` (regression suites) and `bfcl` (BFCL multi-turn tasks, see [Reproduce the BFCL multi-turn result](reproduce-bfcl.md)). Unknown, missing or mistyped key exits 2 and names key, so misspelt setting never falls back to default.
 
 ## Run
 
