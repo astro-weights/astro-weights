@@ -78,6 +78,10 @@ def tiny_gemma4() -> Any:
     """Gemma 4 text model, 4 layers; layers 2 and 3 reuse K/V (`num_kv_shared_layers`)."""
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "Gemma4TextConfig"):
+        pytest.skip(
+            "transformers has no Gemma 4 (lowest supported version predates it)"
+        )
     torch.manual_seed(0)
     config = transformers.Gemma4TextConfig(
         vocab_size=64,
