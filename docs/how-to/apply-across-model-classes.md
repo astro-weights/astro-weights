@@ -53,6 +53,14 @@ Output:
 
 Every `ValueError` is raised before `apply` touches the model. After loading, `apply` raises `RuntimeError` if the adapter did not wrap every edit module or left unexpected keys; it unwraps the model again before raising.
 
+## Fused projections (Phi-3, Phi-4)
+
+Phi-3 and Phi-4 store attention as one `self_attn.qkv_proj` (`[q; k; v]` rows) and the MLP input as one `mlp.gate_up_proj` (`[gate; up]` rows). Name them like any other `nn.Linear`: `apply` and `merged_weights` treat them as one layer, so a rank-1 delta has `B` with `q + k + v` rows (or `2 * intermediate_size` for `gate_up_proj`). Export to GGUF writes them as `attn_qkv` and `ffn_up`, rows unchanged; see [Export to GGUF](export-gguf.md).
+
+| Model | Fused modules | HF names | GGUF names |
+| --- | --- | --- | --- |
+| Phi-3, Phi-4 (`Phi3ForCausalLM`) | attention, MLP input | `self_attn.qkv_proj`, `mlp.gate_up_proj` | `attn_qkv`, `ffn_up` |
+
 ## An adapter is already applied
 
 `apply`, `resolve_modules` and `merged_weights` need the plain base model. This continues the example above:

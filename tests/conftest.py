@@ -96,3 +96,39 @@ def tiny_gemma4() -> Any:
         max_position_embeddings=64,
     )
     return transformers.Gemma4ForCausalLM(config).eval()
+
+
+@pytest.fixture
+def tiny_phi3() -> Any:
+    """Phi-3: fused `self_attn.qkv_proj` [64, 32] and `mlp.gate_up_proj` [128, 32]."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.Phi3Config(
+        vocab_size=128,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+        original_max_position_embeddings=64,
+        pad_token_id=0,
+    )
+    return transformers.Phi3ForCausalLM(config).eval()
+
+
+@pytest.fixture
+def tiny_qwen_moe() -> Any:
+    """Text-only Qwen3.5 MoE: shared expert and linear-attention layers."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.Qwen3_5MoeTextConfig(
+        **{k: v for k, v in _QWEN_TEXT.items() if k != "intermediate_size"},
+        num_experts=4,
+        num_experts_per_tok=2,
+        moe_intermediate_size=16,
+        shared_expert_intermediate_size=24,
+    )
+    return transformers.Qwen3_5MoeForCausalLM(config).eval()

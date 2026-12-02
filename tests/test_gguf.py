@@ -114,7 +114,11 @@ def test_projection_names_exist_in_gguf_py() -> None:
     from astro_weights.export.gguf import SUFFIXES
 
     want = {f"blk.{{bid}}.{v}" for v in SUFFIXES.values()}
-    have = {TENSOR_NAMES[t] for t in MODEL_TENSORS[MODEL_ARCH.QWEN35]}
+    have = {
+        TENSOR_NAMES[t]
+        for a in (MODEL_ARCH.QWEN35, MODEL_ARCH.QWEN35MOE)
+        for t in MODEL_TENSORS[a]
+    }
     assert want <= have
     assert MODEL_TENSOR.ATTN_Q in MODEL_TENSORS[MODEL_ARCH.LLAMA]
 
@@ -123,7 +127,7 @@ def test_projection_names_exist_in_gguf_py() -> None:
     "module",
     [
         "model.layers.0.mlp.shared_expert",
-        "model.layers.0.self_attn.qkv_proj",
+        "model.layers.0.self_attn.query_key_value",
         "model.mlp.down_proj",
         "model.layers.x.mlp.down_proj",
     ],

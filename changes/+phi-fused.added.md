@@ -1,0 +1,1 @@
+Phi-3 and Phi-4 fused `self_attn.qkv_proj` and `mlp.gate_up_proj` now export to GGUF as `attn_qkv` and `ffn_up` (rows unchanged, as llama.cpp's converter keeps them). They already applied and exported to PEFT.
