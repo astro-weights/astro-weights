@@ -24,7 +24,7 @@ wrote OUT.gguf
 
 - Each edited tensor is the base weight read from `HF_DIR` plus the adapter's delta, stored as `--out-type`: `q8_0` (default), `f16` or `bf16`. Every other tensor is copied as raw bytes from `BASE.gguf` and keeps its type, so a quantized base stays quantized. Metadata is copied too.
 - `q8_0` needs a tensor whose row length is a multiple of 32. Any other length is an error (exit 2) and writes no file; use `--out-type f16` there.
-- Only the `mlp` (`down_proj`, `gate_proj`, `up_proj`) and `self_attn` (`q_proj`, `k_proj`, `v_proj`, `o_proj`) modules map to GGUF tensors, and `q_proj`/`k_proj` only for Gemma, Qwen, Llama and Granite architectures (for Llama and Granite the head counts come from `BASE.gguf`); see [How-to: export GGUF and a model card](export-gguf.md).
+- The module limits of `--gguf` export apply; the table is in [How-to: export GGUF and a model card](export-gguf.md). In short: the `mlp` and `self_attn` projections, the Qwen3.5 MoE shared expert (`mlp.shared_expert.*`) and the Phi-3/Phi-4 fused `qkv_proj` and `gate_up_proj` map to GGUF tensors. `q_proj`/`k_proj` work only for the architectures in that table; for `llama`, `granite` and `smollm3` the head counts come from `BASE.gguf`. Linear-attention modules (`linear_attn.*`) and routed experts (`mlp.experts.*`) are refused.
 - When the adapter records base weight hashes, a weight in `HF_DIR` that does not match is an error (`wrong base model?`), and nothing is written.
 - An existing `OUT.gguf` is refused unless `--force` is given. `OUT.gguf` cannot be `BASE.gguf`, cannot sit inside `ADAPTER`, and its directory must exist.
 - The merged file is verified against `BASE.gguf` before it is moved into place. A failed check leaves no file.
