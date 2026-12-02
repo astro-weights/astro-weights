@@ -112,6 +112,19 @@ Output:
 model.layers.1.mlp.down_proj: rounding error 0.00221 of the factors in the model dtype exceeds max_rounding_error 0.001
 ```
 
+## Checked models
+
+Each row is one real checkpoint run end to end on a CPU: a rank-1 edit on one layer's `mlp.down_proj` applied with `runners.hf.apply`, saved with `save_peft` and loaded with plain `peft`, then exported with `astro-weights export --gguf` and loaded with `llama-cli --lora` on an f16 base GGUF. Each step changed the greedy output of the prompt `The capital of France is`. The PEFT output matched the `apply` output exactly, and `llama-completion --lora` (same llama.cpp build) gave the same continuation.
+
+Checks used the unsloth mirrors. The upstream licence applies to them.
+
+| Model | Revision | Upstream licence | Edited module | apply | PEFT | GGUF |
+| --- | --- | --- | --- | --- | --- | --- |
+| [`unsloth/gemma-3-1b-it`](https://huggingface.co/unsloth/gemma-3-1b-it) (Gemma 3 1B) | `5b11413a` | Gemma Terms of Use | `model.layers.13.mlp.down_proj` | pass | pass | pass (`--arch gemma3`) |
+| [`unsloth/Llama-3.2-1B-Instruct`](https://huggingface.co/unsloth/Llama-3.2-1B-Instruct) (Llama 3.2 1B) | `5a8abab4` | Llama 3.2 Community License | `model.layers.8.mlp.down_proj` | pass | pass | pass (`--arch llama`) |
+
+Versions: astro-weights 0.4.0, transformers 5.23.0, peft 0.22.0, torch 2.15.0, llama.cpp 1.0.0 (`b1b770d90`). q/k edits on Llama need head permutation; see [Export to GGUF](export-gguf.md).
+
 ## Gemma 4: KV-shared layers
 
 Gemma 4 sets `num_kv_shared_layers` in its text config. The last N layers take K and V from an earlier layer of the same attention type, so their own `k_proj` and `v_proj` never run: an edit on them cannot change the output. On Gemma 4 E4B (`num_hidden_layers` 42, `num_kv_shared_layers` 18) that is layers 24 to 41. Layers 0 to 23 are not affected, and neither are `q_proj`, `o_proj` or the MLP in any layer.
