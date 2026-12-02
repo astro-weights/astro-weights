@@ -114,7 +114,22 @@ def make_chat(
             raise LoopError(f"response has no message: {seen}")
         if choice.get("finish_reason") == "content_filter":
             raise Refused("content_filter", seen, _tokens_or_zero(obj.get("usage")))
-        return Reply(message, _tokens(obj.get("usage"), seen))
+        usage = obj.get("usage")
+        split = {
+            k: v
+            for k, v in (usage.items() if isinstance(usage, dict) else ())
+            if k in ("prompt_tokens", "completion_tokens")
+            and isinstance(v, int)
+            and not isinstance(v, bool)
+            and v >= 0
+        }
+        stop = choice.get("finish_reason")
+        return Reply(
+            message,
+            _tokens(usage, seen),
+            stop_reason=stop if isinstance(stop, str) and stop else None,
+            split=split or None,
+        )
 
     return chat
 

@@ -1100,6 +1100,24 @@ def test_status_of_a_damaged_run(
     assert match in capsys.readouterr().err
 
 
+def test_cli_check_runs_every_start_check_and_writes_nothing(
+    tmp_path: Path,
+    editor: FakeEditor,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(forward, "hf_available", lambda: True)  # core CI: no torch
+    path = write_config(tmp_path)
+    assert cli(["run", "--check", str(path)]) == 0
+    assert "ok, nothing written" in capsys.readouterr().out
+    assert not (tmp_path / "cfg" / "run").exists()
+    assert editor.calls == []
+    missing = write_config(tmp_path / "b", run={"model_dir": "nowhere"})
+    assert cli(["run", "--check", str(missing)]) == 2  # caught before launch
+    assert "is not a directory" in capsys.readouterr().err
+    assert not (tmp_path / "b" / "cfg" / "run").exists()
+
+
 def test_cli_bad_config_exits_2(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

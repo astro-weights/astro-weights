@@ -474,6 +474,68 @@ async def test_chat_errors_pass_through() -> None:
         await run(FakeSession(), scripted_chat(LoopError("down")))
 
 
+@pytest.mark.anyio
+async def test_a_cut_reply_is_not_run_and_the_next_one_is() -> None:
+    fake = FakeSession()
+    cut = Reply(
+        {"role": "assistant", "tool_calls": [call("forward_pass", {"request": {}})]},
+        7,
+        stop_reason="length",
+        split={"prompt_tokens": 2, "completion_tokens": 5},
+    )
+    out = await run(fake, scripted_chat(cut, turn(call("finish", {"summary": "s"}))))
+    assert out["outcome"] == "finished"
+    assert "forward_pass" not in fake.names()
+    usage = [a for n, a in fake.calls if n == "report_usage"]
+    assert usage[0]["stop_reason"] == "length"
+    assert usage[0]["split"] == {"prompt_tokens": 2, "completion_tokens": 5}
+    notes = [a for n, a in fake.calls if n == "report_refusal"]
+    assert [n["category"] for n in notes] == ["output_cap"]
+    second, _ = scripted_chat.seen[1]  # type: ignore[attr-defined]
+    assert second[-1]["role"] == "tool"
+    assert "output token cap" in second[-1]["content"]
+
+
+@pytest.mark.anyio
+async def test_cut_replies_in_a_row_end_the_run() -> None:
+    cut = Reply({"role": "assistant", "content": "x"}, 7, stop_reason="max_tokens")
+    fake = FakeSession()
+    out = await run(fake, scripted_chat(*[cut] * loop.CUT_LIMIT))
+    assert out["outcome"] == "output_cap"
+    assert fake.names()[-1] == "finish"
+
+
+@pytest.mark.anyio
+async def test_a_call_the_mcp_layer_rejects_is_recorded_with_its_size() -> None:
+    fake = FakeSession(forward_pass=None)  # an is_error result, as for a schema error
+    raw = json.dumps({"request": "x" * 50})
+    chat = scripted_chat(
+        turn(call("forward_pass", {"request": "x" * 50})),
+        turn(call("nope", {}, "c2")),
+        turn(call("finish", {"summary": "s"}, "c3")),
+    )
+    await run(fake, chat)
+    notes = [a for n, a in fake.calls if n == "report_refusal"]
+    assert [n["category"] for n in notes] == ["tool_error", "tool_error"]
+    assert notes[0]["detail"].startswith(
+        f"forward_pass ({len(raw)} chars of arguments)"
+    )
+    assert "unknown tool" in notes[1]["detail"]
+
+
+def test_chat_reads_finish_reason_and_token_split() -> None:
+    def respond(_b: Any) -> Wire:
+        status, text = tool_reply(("status", {"handle": "h"}), tokens=(4, 6))
+        obj = json.loads(text)
+        obj["choices"][0]["finish_reason"] = "length"
+        return status, json.dumps(obj)
+
+    with serve(respond) as (url, _state):
+        reply = chat_once(url, KEY)
+    assert (reply.stop_reason, reply.cut) == ("length", True)
+    assert reply.split == {"prompt_tokens": 4, "completion_tokens": 6}
+
+
 # --- chat function over HTTP -----------------------------------------------------
 
 

@@ -97,6 +97,15 @@ def _model(value: Any) -> bool:
     return isinstance(value, str) and value.strip() != "" and len(value) <= _MODEL_MAX
 
 
+def _split(value: Any) -> bool:
+    """Token counts by kind: at most 8 short string keys, each an int >= 0."""
+    return (
+        isinstance(value, dict)
+        and len(value) <= 8
+        and all(_model(k) and _count(v) for k, v in value.items())
+    )
+
+
 def _open_record(
     run_dir: Path, cfg: RunConfig, confirm: dict[str, Any] | None
 ) -> RunRecord:
@@ -469,7 +478,12 @@ def build_server(
 
     @server.tool()  # type: ignore[untyped-decorator, unused-ignore]
     def report_usage(
-        tokens: Any, dollars: Any, turn: Any, model: Any
+        tokens: Any,
+        dollars: Any,
+        turn: Any,
+        model: Any,
+        stop_reason: Any = None,
+        split: Any = None,
     ) -> dict[str, Any]:
         """Record one model turn's usage; for editors, not meant for the model.
 
@@ -477,17 +491,28 @@ def build_server(
         ``model`` a non-empty string of at most 200 characters (checked here, not
         coerced). Always recorded, even past a limit and after finish; a usage
         recorded after finish is not in ``finish.budget``, so read spend from the
-        ledger. ``over`` lists the kinds now past their limit.
+        ledger. ``over`` lists the kinds now past their limit. Optional
+        ``stop_reason`` (why the reply ended, as the provider says it) and ``split``
+        (token counts by kind: input, output, cache) go into the usage event.
         """
         if not (_count(tokens) and _money(dollars) and _count(turn) and _model(model)):
             return {"error": "bad usage report"}
+        if not (stop_reason is None or _model(stop_reason)) or not (
+            split is None or _split(split)
+        ):
+            return {"error": "bad usage report"}
+        more = {
+            k: v
+            for k, v in (("stop_reason", stop_reason), ("split", split))
+            if v is not None
+        }
         with finish_lock:
             if tokens > 0:
                 ledger.charge("tokens", tokens, ref=f"turn {turn}")
             if dollars > 0:
                 ledger.charge("dollars", dollars, ref=f"turn {turn}")
             record.event(
-                "usage", turn=turn, model=model, tokens=tokens, dollars=dollars
+                "usage", turn=turn, model=model, tokens=tokens, dollars=dollars, **more
             )
             budget = ledger.to_json()
         over = [k for k, used in budget["used"].items() if used > budget["limits"][k]]

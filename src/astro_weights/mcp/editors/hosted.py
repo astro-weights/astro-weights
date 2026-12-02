@@ -67,6 +67,12 @@ HANDOFF = (
     "The previous model stopped. You now drive the same run: the tool results above "
     "are real. Go on from there and call finish when you are done."
 )
+_SPLIT = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
 _COUNT_MARGIN = 1.05  # token counting is an estimate; bound the prompt 5% higher
 _DETAIL_CHARS = 500
 
@@ -162,13 +168,16 @@ def _as_openai(content: list[dict[str, Any]]) -> Message:
 
 
 def _tokens(usage: dict[str, Any]) -> int:
-    keys = (
-        "input_tokens",
-        "output_tokens",
-        "cache_read_input_tokens",
-        "cache_creation_input_tokens",
-    )
-    return sum(int(usage.get(k) or 0) for k in keys)
+    return sum(int(usage.get(k) or 0) for k in _SPLIT)
+
+
+def _count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _given(**fields: Any) -> dict[str, Any]:
+    """The fields that are not None."""
+    return {k: v for k, v in fields.items() if v is not None}
 
 
 @dataclass
@@ -246,17 +255,24 @@ class _Editor:
         result: dict[str, Any] = anyio.from_thread.run(_call, self.session, name, args)
         return result
 
-    def _report(self, tokens: int, dollars: float, model: str) -> dict[str, Any]:
+    def _report(
+        self, tokens: int, dollars: float, model: str, **more: Any
+    ) -> dict[str, Any]:
+        """``more``: optional ``stop_reason`` and ``split`` for the usage event."""
         self.tokens += tokens
         self.dollars += dollars
-        out = self._tool(
-            "report_usage",
-            {"tokens": tokens, "dollars": dollars, "turn": self.turns, "model": model},
-        )
+        args = {
+            "tokens": tokens,
+            "dollars": dollars,
+            "turn": self.turns,
+            "model": model,
+        }
+        out = self._tool("report_usage", args | more)
         if out.get("error"):
             raise LoopError(f"report_usage failed: {json.dumps(out, default=str)}")
+        stop = f" stop={more['stop_reason']}" if more.get("stop_reason") else ""
         print(
-            f"turn {self.turns}: {model} {tokens} tokens ${dollars:.4f}",
+            f"turn {self.turns}: {model} {tokens} tokens ${dollars:.4f}{stop}",
             file=sys.stderr,
         )
         return out
@@ -306,7 +322,11 @@ class _Editor:
         except ValueError as exc:
             raise LoopError(f"cannot price the reply: {exc}") from None
         tokens = _tokens(usage)
-        report = self._report(tokens, cost, hosted.model)
+        split = {k: v for k, v in usage.items() if k in _SPLIT and _count(v)}
+        stop = reply.stop_reason if isinstance(reply.stop_reason, str) else None
+        report = self._report(
+            tokens, cost, hosted.model, **_given(stop_reason=stop, split=split or None)
+        )
         if reply.stop_reason == "refusal":  # dropped: nothing goes to the messages
             details = reply.stop_details
             category = getattr(details, "category", None) or "refusal"
@@ -318,7 +338,7 @@ class _Editor:
         message = _as_openai(content)
         ids = tuple(c["id"] for c in message.get("tool_calls", []))
         hosted.raw[len(messages)] = (ids, content)  # where run_loop appends it
-        return Reply(message, tokens, report)
+        return Reply(message, tokens, report, stop, split or None)
 
     def _local_turn(
         self, messages: list[Message], tools: list[dict[str, Any]]
@@ -331,8 +351,11 @@ class _Editor:
                 self._report(refusal.tokens, 0.0, self.fallback_model)
             self._refusal(refusal, self.fallback_model)
             raise _Stop("refused", "refused") from None
-        report = self._report(reply.tokens, 0.0, self.fallback_model)
-        return Reply(reply.message, reply.tokens, report)
+        more = _given(stop_reason=reply.stop_reason, split=reply.split)
+        report = self._report(reply.tokens, 0.0, self.fallback_model, **more)
+        return Reply(
+            reply.message, reply.tokens, report, reply.stop_reason, reply.split
+        )
 
 
 @dataclass(frozen=True)

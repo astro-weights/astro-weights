@@ -604,7 +604,7 @@ def _gguf_installed() -> bool:
     return importlib.util.find_spec("gguf") is not None
 
 
-def start(spec: RunSpec, *, resume: bool = False) -> int:
+def start(spec: RunSpec, *, resume: bool = False, check: bool = False) -> int:
     """Check, write run.json and the config copy, run the editor; its exit code.
 
     RunError, before anything is written, when the run directory already holds a
@@ -615,6 +615,7 @@ def start(spec: RunSpec, *, resume: bool = False) -> int:
     run needs is not installed. A fresh start needs a new or empty run directory
     (or one only an aborted start of this same run wrote to); a resume keeps
     ``config.toml`` and writes its own copy as ``config.resume-<n>.toml``.
+    ``check`` runs every check, then returns 0 without writing or starting anything.
     """
     if resume:
         _check_resume(spec)
@@ -636,6 +637,8 @@ def start(spec: RunSpec, *, resume: bool = False) -> int:
             raise RunError("export.base_gguf needs: pip install 'astro-weights[gguf]'")
         if not Path(gguf).is_file():
             raise RunError(f"export.base_gguf {gguf} is not a file")
+    if check:
+        return 0
     run_json = json.dumps(spec.run_json(), indent=1) + "\n"
     try:
         spec.run_dir.mkdir(parents=True, exist_ok=True)

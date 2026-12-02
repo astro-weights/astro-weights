@@ -1212,11 +1212,17 @@ def _mcp(run_dir: Path, unsafe_kernel: bool) -> int:
     return serve([str(run_dir), *(["--unsafe-kernel"] if unsafe_kernel else [])])
 
 
-def _run(config: Path, resume: bool, show_status: bool, as_json: bool) -> int:
+def _run(
+    config: Path, resume: bool, show_status: bool, as_json: bool, check: bool = False
+) -> int:
     from astro_weights.mcp import run
 
     try:
         spec = run.load_config(config)
+        if check:
+            run.start(spec, resume=resume, check=True)
+            print(f"{config}: ok, nothing written")
+            return 0
         if not show_status:
             return run.start(spec, resume=resume)
         info = run.status(spec)
@@ -1728,6 +1734,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the run's budget, last events and finish state; starts nothing",
     )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="run every start check (config, items, run dir, extras, keys); writes nothing",
+    )
     _json_flag(p)
     p = sub.add_parser(
         "gen",
@@ -1814,7 +1825,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "mcp":
         return _mcp(args.run_dir, args.unsafe_kernel)
     if args.command == "run":
-        return _run(args.config, args.resume, args.status, args.json)
+        return _run(args.config, args.resume, args.status, args.json, args.check)
     if args.command == "self-test":
         return _self_test(
             args.base_url, args.model, args.prompt, args.api_key_env, args.json

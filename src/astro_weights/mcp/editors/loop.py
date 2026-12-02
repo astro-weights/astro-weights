@@ -48,6 +48,11 @@ EDITOR_ONLY = frozenset({"report_usage", "check_spend", "report_refusal"})
 _JOB_TOOLS = frozenset({"exec_python", "forward_pass"})
 RESULT_CAP = 16 * 1024
 _NUDGE = "Call one of the tools. Call finish when you are done."
+_CUT = (
+    "Your reply hit the output token cap and was cut off, so this tool call was not "
+    "run. Send a smaller call: fewer or shorter texts per request."
+)
+CUT_LIMIT = 3  # replies cut in a row before the loop ends the run
 
 
 class LoopError(RuntimeError):
@@ -78,6 +83,13 @@ class Reply:
     message: Message
     tokens: int
     usage: dict[str, Any] | None = None
+    stop_reason: str | None = None  # as the provider gives it
+    split: dict[str, int] | None = None  # token counts by kind (input, output, ...)
+
+    @property
+    def cut(self) -> bool:
+        """The reply stopped at the output token cap, mid-text or mid-tool-call."""
+        return self.stop_reason in ("max_tokens", "length")
 
 
 ChatFn = Callable[[list[Message], list[dict[str, Any]]], Reply]
@@ -240,23 +252,62 @@ def _assistant(message: Message, calls: list[_Call]) -> Message:
     return out
 
 
-async def _report(box: ToolBox, tokens: int, turn: int, model: str) -> dict[str, Any]:
-    out = await _call(
-        box.session,
-        "report_usage",
-        {"tokens": tokens, "dollars": 0.0, "turn": turn, "model": model},
-    )
+async def _report(box: ToolBox, reply: Reply, turn: int, model: str) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "tokens": reply.tokens,
+        "dollars": 0.0,
+        "turn": turn,
+        "model": model,
+    }
+    if reply.stop_reason is not None:
+        args["stop_reason"] = reply.stop_reason
+    if reply.split is not None:
+        args["split"] = reply.split
+    out = await _call(box.session, "report_usage", args)
     if out.get("error"):
         raise LoopError(f"report_usage failed: {json.dumps(out, default=str)[:500]}")
     return out
 
 
+def _rejected(out: Mapping[str, Any]) -> bool:
+    """Refused by the editor's ToolBox or by the MCP layer, not by the tool itself."""
+    error = out.get("error")
+    if not isinstance(error, str):
+        return False
+    return set(out) == {"error", "content"} or error.startswith(
+        ("unknown tool", "arguments must be")
+    )
+
+
+async def _note(box: ToolBox, model: str, category: str, detail: str) -> None:
+    """Put an editor-side event in the run record (a ``refusal`` event)."""
+    await _call(
+        box.session,
+        "report_refusal",
+        {"category": category, "model": model, "detail": detail},
+    )
+
+
 async def _execute(
-    box: ToolBox, calls: list[_Call], messages: list[Message]
+    box: ToolBox, calls: list[_Call], messages: list[Message], model: str
 ) -> tuple[str, Any] | None:
-    """Run the calls in order; (summary, budget) once the model's ``finish`` worked."""
+    """Run the calls in order; (summary, budget) once the model's ``finish`` worked.
+
+    A call refused before the server's own checks (unknown tool, arguments not an
+    object, or arguments the tool's schema rejects) goes to the record as
+    ``tool_error`` with the reason and the arguments' size; the server records its
+    own refusals.
+    """
     for call in calls:
         out = await box.run(call.name, call.args)
+        if _rejected(out):
+            why = str(out.get("content") or out["error"])
+            await _note(
+                box,
+                model,
+                "tool_error",
+                f"{call.name} ({len(call.raw)} chars of arguments): {why}",
+            )
         text = box.render(out)
         messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
         if call.name == "finish" and "error" not in out:
@@ -302,13 +353,13 @@ async def run_loop(
         "summary": "turn cap",
         "budget": start.get("budget"),
     }
-    quiet = 0
+    quiet = cuts = 0
     for turn in range(1, max_turns + 1):
         try:
             reply = await anyio.to_thread.run_sync(chat_fn, messages, box.tools)
         except Refused as refusal:
             if refusal.tokens > 0:  # the refused turn was billed all the same
-                await _report(box, refusal.tokens, turn, model)
+                await _report(box, Reply({}, refusal.tokens), turn, model)
             await _call(
                 session,
                 "report_refusal",
@@ -323,7 +374,7 @@ async def run_loop(
         state["tokens"] += reply.tokens
         usage = reply.usage
         if usage is None:
-            usage = await _report(box, reply.tokens, turn, model)
+            usage = await _report(box, reply, turn, model)
         state["budget"] = usage.get("budget")
         if on_turn is not None:
             on_turn(turn, reply)
@@ -332,6 +383,31 @@ async def run_loop(
         if usage.get("over"):
             state["outcome"], state["summary"] = "budget", "budget spent"
             break
+        if reply.cut:
+            cuts += 1
+            await _note(
+                box,
+                model,
+                "output_cap",
+                f"turn {turn}: reply cut at the "
+                f"output token cap; {len(calls)} tool calls not run",
+            )
+            for c in calls:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": c.id,
+                        "content": json.dumps({"error": _CUT}),
+                    }
+                )
+            if not calls:
+                messages.append({"role": "user", "content": _CUT})
+            if cuts == CUT_LIMIT:
+                state["outcome"] = "output_cap"
+                state["summary"] = f"{CUT_LIMIT} replies in a row cut at the output cap"
+                break
+            continue
+        cuts = 0
         if not calls:
             quiet += 1
             if quiet == 2:
@@ -340,7 +416,7 @@ async def run_loop(
             messages.append({"role": "user", "content": _NUDGE})
             continue
         quiet = 0
-        ended = await _execute(box, calls, messages)
+        ended = await _execute(box, calls, messages, model)
         if ended is not None:
             state["outcome"], state["summary"] = "finished", ended[0]
             state["budget"] = ended[1] or state["budget"]

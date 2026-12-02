@@ -647,6 +647,31 @@ async def test_report_usage_records_and_reloads(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_report_usage_records_stop_reason_and_split(tmp_path: Path) -> None:
+    good = {"tokens": 5, "dollars": 0.5, "turn": 1, "model": "m"}
+    split = {"input_tokens": 3, "output_tokens": 2}
+    async with Client(build_server(write_run(tmp_path))) as client:
+        await call(
+            client,
+            "report_usage",
+            {**good, "stop_reason": "max_tokens", "split": split},
+        )
+        bad = [
+            await call(client, "report_usage", {**good, **extra})
+            for extra in (
+                {"stop_reason": 5},
+                {"split": {"a": -1}},
+                {"split": {"a": True}},
+                {"split": [1]},
+                {"split": {str(i): 1 for i in range(9)}},
+            )
+        ]
+    usage = [e for e in events(tmp_path) if e["event"] == "usage"]
+    assert [(e["stop_reason"], e["split"]) for e in usage] == [("max_tokens", split)]
+    assert all("error" in b for b in bad)
+
+
+@pytest.mark.anyio
 async def test_report_usage_past_limit_still_records(tmp_path: Path) -> None:
     async with Client(build_server(write_run(tmp_path))) as client:
         out = await call(
