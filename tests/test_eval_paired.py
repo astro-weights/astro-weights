@@ -540,6 +540,7 @@ def test_unclustered_results_bit_identical_to_before(binary: bool) -> None:
             "ci95_method",
             # added with Holm / seed SD; checked in tests/test_paired_stats.py
             "tokens_p",
+            "tokens_pct_ci95",
             "score_ni_p",
             "ni_margin",
             "n_seeds",

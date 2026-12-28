@@ -519,3 +519,34 @@ def test_compare_arms_family_holm() -> None:
     assert adj["short"] == pytest.approx(2 / 1000)
     assert adj["long"] == 1.0
     assert all(r.ni_margin == 0.02 for r in res.results.values())
+
+
+def test_tokens_pct_ci_joint_ratio() -> None:
+    rng = np.random.default_rng(0)
+    b, e = _recs([[1.0]] * 40, [[1.0]] * 40)
+    tb = rng.integers(50, 500, 40)
+    b = [
+        dataclasses.replace(r, n_output_tokens=int(t))
+        for r, t in zip(b, tb, strict=True)
+    ]
+    e = [
+        dataclasses.replace(r, n_output_tokens=int(t * 0.8))
+        for r, t in zip(e, tb, strict=True)
+    ]
+    r = compare(b, e, n_boot=2000)
+    assert r.tokens_pct_ci95 is not None
+    lo, hi = r.tokens_pct_ci95
+    assert lo <= r.tokens_diff_pct <= hi
+    # hand recompute: same item resamples for numerator and denominator
+    order = sorted(range(40), key=lambda i: b[i].item_id)  # compare sorts items by id
+    d = np.array([e[i].n_output_tokens - b[i].n_output_tokens for i in order], float)
+    base = np.array([b[i].n_output_tokens for i in order], float)
+    g = np.random.default_rng((0, 3))  # drawn 500 rows at a time, as compare does
+    idx = np.concatenate([g.integers(0, 40, size=(500, 40)) for _ in range(4)])
+    want = np.percentile(100 * d[idx].sum(1) / base[idx].sum(1), [2.5, 97.5])
+    assert (lo, hi) == pytest.approx(tuple(want))
+    assert hi - lo < 1.0  # ~constant 20% cut: ratio barely moves
+    assert "tokens % diff bootstrap 95% CI (joint ratio)" in format_report(r)
+    one = compare(*_recs([[1.0]] * 4, [[1.0]] * 4, cluster=["c"] * 4), n_boot=50)
+    assert one.tokens_pct_ci95 is not None
+    assert all(math.isnan(x) for x in one.tokens_pct_ci95)

@@ -81,7 +81,8 @@ class PairedResult:
     strata: tuple["StratumResult", ...] = ()
     ci95_normal: tuple[float, float] | None = None
     ci95_method: str = "normal"
-    tokens_p: float = math.nan
+    tokens_p: float = 1.0
+    tokens_pct_ci95: tuple[float, float] | None = None
     score_ni_p: float | None = None
     ni_margin: float | None = None
     n_seeds: int = 1
@@ -232,6 +233,33 @@ def _boot_means(
         idx = rng.integers(0, n_g, size=(min(_BOOT_CHUNK, n_boot - i), n_g))
         chunks.append(sums[idx].sum(axis=1) / sizes[idx].sum(axis=1))
     return np.concatenate(chunks)
+
+
+def _boot_pct(
+    dt: npt.NDArray[np.float64],
+    tb: npt.NDArray[np.float64],
+    g: npt.NDArray[np.intp] | None,
+    n_g: int,
+    n_boot: int,
+    rng: np.random.Generator,
+) -> tuple[float, float]:
+    """Percentile 95% CI of 100 * mean(dt) / mean(tb), both from the same resampled items
+    (whole clusters when g is set); NaN for a single cluster or a zero base mean."""
+    if g is not None and n_g < 2:
+        return math.nan, math.nan
+    if g is not None:
+        dt = np.bincount(g, weights=dt, minlength=n_g)
+        tb = np.bincount(g, weights=tb, minlength=n_g)
+    n, out = dt.size, []
+    for i in range(0, n_boot, _BOOT_CHUNK):
+        idx = rng.integers(0, n, size=(min(_BOOT_CHUNK, n_boot - i), n))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out.append(100 * dt[idx].sum(axis=1) / tb[idx].sum(axis=1))
+    r = np.concatenate(out)
+    if not np.isfinite(r).all():
+        return math.nan, math.nan
+    lo, hi = np.percentile(r, [2.5, 97.5])
+    return float(lo), float(hi)
 
 
 def _pearson(x: npt.NDArray[np.float64], y: npt.NDArray[np.float64]) -> float:
@@ -476,6 +504,8 @@ def compare(
     `_clustered_se`) and the token bootstrap resamples clusters. With fewer than 2 clusters
     these are NaN. Without `cluster_id` items are treated as independent.
 
+    `tokens_pct_ci95` is the percentile bootstrap CI of `tokens_diff_pct`, the ratio
+    mean(edit - base) / mean(base) recomputed on the same resampled items (clusters) each time.
     One-sided bootstrap p-values, from the same resamples as the CIs (feed a family of them to
     `holm`): `tokens_p` tests H0 "edit is not shorter" (tokens diff >= 0); `score_ni_p`, only
     when `ni_margin` (> 0, score units) is given, tests H0 "edit is worse by the margin or more"
@@ -590,6 +620,9 @@ def compare(
         ci95_normal=ci_normal,
         ci95_method="newcombe" if use_newcombe else "normal",
         tokens_p=math.nan if one_cluster else _boot_p(boot, boot >= 0),
+        tokens_pct_ci95=_boot_pct(
+            dt, tb, g, n_g, n_boot, np.random.default_rng((seed, 3))
+        ),
         score_ni_p=ni_p,
         ni_margin=ni_margin,
         n_seeds=n_seeds,
@@ -738,6 +771,9 @@ def format_report(r: PairedResult, floor: PairedResult | None = None) -> str:
         ),
         f"cap-hit rate: base={r.cap_hit_base:.3f}  edit={r.cap_hit_edit:.3f}",
     ]
+    if r.tokens_pct_ci95 is not None:
+        pct = _span(r.tokens_pct_ci95, "+.1f")
+        lines.append(f"tokens % diff bootstrap 95% CI (joint ratio) {pct}%")
     p_line = f"one-sided bootstrap p: tokens (H0 edit not shorter)={r.tokens_p:.4g}"
     if r.score_ni_p is not None:
         p_line += (
