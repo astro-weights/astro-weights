@@ -43,3 +43,12 @@ def test_same_config_resumes(tmp_path: Path) -> None:
     kept = kept_header(path, new)
     assert kept is not None
     assert kept["base_url"] == "http://a"
+
+
+def test_resume_on_other_data_refused(tmp_path: Path) -> None:
+    path = tmp_path / "arm.jsonl"
+    old = {"seed": 0, "dataset_sha256": "aa", "split": "dev"}
+    write_header(tmp_path / "arm.header.json", old)
+    with pytest.raises(ValueError, match="dataset_sha256: records='aa' now='bb'"):
+        kept_header(path, {**old, "dataset_sha256": "bb"})
+    assert kept_header(path, {"seed": 0, "dataset_sha256": "aa"}) == old

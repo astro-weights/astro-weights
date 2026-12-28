@@ -41,6 +41,7 @@
   "CONFIG_KEYS": null,
   "Check": "(stage: int, check: str, passed: bool, value: float | None, limit: float | None, on_fail: str) -> None",
   "ControlVerdict": "(passed: bool, target_beats_quantile: bool, target_rank: int, target_quantile: float, q: float, n_controls: int, side_effects: collections.abc.Mapping[str, bool], outside: tuple[str, ...]) -> None",
+  "DATA_KEYS": null,
   "FloorResult": "(config_hash: str, n_items: int, k: int, accuracy_delta: float, accuracy_se: float, flip_rate: float, tokens_delta: float, tokens_se: float, created: str, library_version: str | None) -> None",
   "GateInputs": "(screens: tuple[astro_weights.eval.gate.Screen, ...], margin: float | None, margin_source: str, confirm: astro_weights.eval.paired.PairedResult | None = None, controls: astro_weights.eval.controls.ControlVerdict | None = None, test: astro_weights.eval.paired.PairedResult | None = None, floor: astro_weights.eval.floor.FloorResult | None = None, k_test: int | None = None, suites: collections.abc.Mapping[str, tuple[astro_weights.eval.paired.PairedResult, float, str]] = <factory>, control_target: str = 'tokens_diff') -> None",
   "GateResult": "(outcome: str, checks: tuple[astro_weights.eval.gate.Check, ...], reasons: tuple[astro_weights.eval.gate.Check, ...], mde: float | None, mde_split: str | None, margin: float, margin_source: str, advice: str | None, suite_margins: collections.abc.Mapping[str, tuple[float, str]] = <factory>) -> None",

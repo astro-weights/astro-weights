@@ -26,6 +26,7 @@ from astro_weights.eval.grade import (
 )
 from astro_weights.eval.header import (
     CONFIG_KEYS,
+    DATA_KEYS,
     PROVENANCE_KEYS,
     check_headers,
     config_hash,
@@ -68,6 +69,7 @@ from astro_weights.eval.verdict import Verdict
 
 __all__ = [
     "CONFIG_KEYS",
+    "DATA_KEYS",
     "IFEVAL_IDS",
     "PINS",
     "PROVENANCE_KEYS",

@@ -7,6 +7,7 @@ file (and, in `load_items`, the items and manifest it names); runs no model. See
 docs/reference/cli.md.
 """
 
+import hashlib
 import json
 import re
 import tomllib
@@ -22,6 +23,7 @@ __all__ = [
     "GRADERS",
     "KINDS",
     "ArmConfig",
+    "data_header",
     "load_arm_config",
     "load_items",
     "parse_shard",
@@ -327,6 +329,18 @@ def load_arm_config(path: str | Path) -> ArmConfig:
         )
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from None
+
+
+def data_header(cfg: ArmConfig) -> dict[str, str]:
+    """Header DATA keys of an arm: `dataset_sha256` of its items file and its `split`,
+    each only when the arm has one."""
+    out: dict[str, str] = {}
+    if cfg.items is not None:
+        with cfg.items.open("rb") as f:
+            out["dataset_sha256"] = hashlib.file_digest(f, "sha256").hexdigest()
+    if cfg.split is not None:
+        out["split"] = cfg.split
+    return out
 
 
 def load_items(cfg: ArmConfig) -> tuple[list[dict[str, Any]], int]:

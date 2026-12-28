@@ -20,7 +20,8 @@ def kept_header(
     """The header for a resumed `path`: the earlier run's if there is one, else `header`.
 
     An existing header file must pass `check` (when given) and, when `header` is
-    given, have its `config_hash`, else `ValueError`. Nothing is written.
+    given, have its `config_hash` and agree on every DATA key both have, else
+    `ValueError`. Nothing is written.
     """
     where = header_path(path)
     if not where.exists():
@@ -28,7 +29,11 @@ def kept_header(
     old = read_header(where)
     if check is not None:
         check(old)
-    if header is not None and config_hash(old) != config_hash(header):
+    if header is None:
+        return old
+    hashed = config_hash(old) != config_hash(header)
+    if hashed or config_diffs(old, header):
+        what = "config_hash differs" if hashed else "dataset or split differs"
         diffs = config_diffs(old, header, names=("records", "now"))
         hint = (
             " (backend 'unknown': is the server up? A resume asks the same server)"
@@ -36,7 +41,7 @@ def kept_header(
             else ""
         )
         raise ValueError(
-            f"{where}: the records were made under another config (config_hash differs): "
+            f"{where}: the records were made under another config ({what}): "
             + ("; ".join(diffs) or "values differ only in number form")
             + hint
             + "; start a new file for this one"
