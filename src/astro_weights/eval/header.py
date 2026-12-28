@@ -7,7 +7,10 @@ keys say where and when the run happened (device string, GPU, library commit, ru
 served name, base URL): they are stored, never compared and never hashed. Model
 identity and the backend and its build (`backend`, `llama_cpp_build`, `vllm_version`,
 `torch`, `transformers`) are CONFIG: a pair of arms must share one backend and build.
-A key in neither set is CONFIG, the safe side.
+A key in neither set is CONFIG, the safe side. DATA keys (`dataset_sha256`, `split`)
+say which items an arm ran on: two arms must agree on them when both headers have them
+(older headers lack them), but they are left out of `config_hash`, so a floor or verdict
+keyed by the config stays valid across splits.
 """
 
 import hashlib
@@ -68,6 +71,7 @@ PROVENANCE_KEYS = frozenset(
         "infra_errors",  # HTTP: retries and items out of attempts
     }
 )
+DATA_KEYS = frozenset({"dataset_sha256", "split"})
 # A CONFIG key that older headers lack counts as its default, not as a difference.
 _DEFAULTS: dict[str, Any] = {"k": 1, "concurrency": 1}
 
@@ -123,14 +127,16 @@ def config_diffs(
     arm_keys: Collection[str] = (),
     names: tuple[str, str] = ("base", "edit"),
 ) -> list[str]:
-    """`key: <names[0]>=... <names[1]>=...` for every CONFIG key that differs."""
+    """`key: <names[0]>=... <names[1]>=...` for every CONFIG key that differs, and every
+    DATA key that both sides have and that differs."""
     skip = PROVENANCE_KEYS | frozenset(ignore)
     x = {**_DEFAULTS, **_arm_free(a, arm_keys)}
     y = {**_DEFAULTS, **_arm_free(b, arm_keys)}
     m, n = names
+    keys = (x.keys() | y.keys()) - skip - (DATA_KEYS - (x.keys() & y.keys()))
     return [
         f"{k}: {m}={x.get(k, _MISSING)!r} {n}={y.get(k, _MISSING)!r}"
-        for k in sorted((x.keys() | y.keys()) - skip)
+        for k in sorted(keys)
         if k not in x or k not in y or x[k] != y[k]
     ]
 
@@ -145,9 +151,9 @@ def _arm_free(header: Mapping[str, Any], arm_keys: Collection[str]) -> dict[str,
 
 
 def _config(header: Mapping[str, Any], arm_keys: Collection[str]) -> dict[str, Any]:
-    """The CONFIG part of `header`: every key not in PROVENANCE_KEYS, defaults filled."""
+    """The CONFIG part of `header`: no PROVENANCE or DATA key, defaults filled."""
     h = {**_DEFAULTS, **_arm_free(header, arm_keys)}
-    return {k: v for k, v in h.items() if k not in PROVENANCE_KEYS}
+    return {k: v for k, v in h.items() if k not in PROVENANCE_KEYS | DATA_KEYS}
 
 
 def _norm(value: Any) -> Any:
@@ -164,7 +170,7 @@ def _norm(value: Any) -> Any:
 def config_hash(header: Mapping[str, Any], arm_keys: Collection[str] = ()) -> str:
     """SHA-256 hex of the canonical JSON (sorted keys) of the header's CONFIG keys.
 
-    Unchanged by key order, by any PROVENANCE value and by 1 versus 1.0; changes with
+    Unchanged by key order, by any PROVENANCE or DATA value and by 1 versus 1.0; changes with
     any other CONFIG value.
     `arm_keys` names `extra_body` keys left out, as in `check_headers`.
     """

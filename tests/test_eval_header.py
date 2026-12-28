@@ -4,6 +4,7 @@ import pytest
 
 from astro_weights.eval import (
     CONFIG_KEYS,
+    DATA_KEYS,
     PROVENANCE_KEYS,
     check_headers,
     config_hash,
@@ -69,6 +70,7 @@ def test_check_custom_ignore() -> None:
 
 def test_key_sets_disjoint() -> None:
     assert not CONFIG_KEYS & PROVENANCE_KEYS
+    assert not DATA_KEYS & (CONFIG_KEYS | PROVENANCE_KEYS)
 
 
 def test_check_ignores_provenance_by_default() -> None:
@@ -189,3 +191,14 @@ def test_run_identity() -> None:
     assert set(r) <= (CONFIG_KEYS | PROVENANCE_KEYS)
     with pytest.raises(ValueError, match="at least 1"):
         run_identity(None, 1, 0)
+
+
+def test_data_keys_compared_when_both_have_them_never_hashed() -> None:
+    a = {"seed": 0, "dataset_sha256": "aa", "split": "test"}
+    with pytest.raises(ValueError, match="dataset_sha256: base='aa' edit='bb'"):
+        check_headers(a, {**a, "dataset_sha256": "bb"})
+    with pytest.raises(ValueError, match="split: base='test' edit='dev'"):
+        check_headers(a, {**a, "split": "dev"})
+    check_headers(a, {"seed": 0})  # an older header without them still pairs
+    check_headers(a, {**a, "split": "dev"}, ignore=("split",))
+    assert config_hash(a) == config_hash({"seed": 0, "split": "dev"})

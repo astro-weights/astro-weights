@@ -696,7 +696,7 @@ def _test_stage(cfg: GateConfig, confirm_base: Path, unseal: bool) -> _TestStage
         name: cfg.arms[key] for key, (name, _) in REPORT_ARMS.items() if key in cfg.arms
     }
     _same_settings_test(cfg, shown)
-    _same_settings(confirm_base, t.base, cfg.arm_keys, ignore=("k",))
+    _same_settings(confirm_base, t.base, cfg.arm_keys, ignore=("k", "split"))
     key = config_hash(_header(t.base))
     floor = load_floor(t.floor, key)
     if floor is None:
@@ -1306,13 +1306,14 @@ def _grader(name: str) -> Callable[[str, str], bool]:
 def _header_for(
     cfg: ArmConfig, key: str | None, seed: int, k: int
 ) -> dict[str, object]:
+    from astro_weights.eval.arm_config import data_header
     from astro_weights.runners.endpoint import run_header_http
 
     return run_header_http(
         cfg.base_url, cfg.model, cfg.max_new_tokens, seed, cfg.extra_body,
         api_key=key, timeout=cfg.timeout, k=k, concurrency=cfg.concurrency,
         serving_flags=cfg.serving_flags, model_id=cfg.model_id, system=cfg.system,
-    )  # fmt: skip
+    ) | data_header(cfg)  # fmt: skip
 
 
 def _plan_http(cfg: ArmConfig, resume: bool) -> _GenPlan:
