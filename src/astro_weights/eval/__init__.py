@@ -40,6 +40,7 @@ from astro_weights.eval.paired import (
     compare,
     exceeds_floor,
     format_report,
+    holm,
     is_loop,
     pair,
 )
@@ -110,6 +111,7 @@ __all__ = [
     "grade_ifeval",
     "grade_math",
     "header_path",
+    "holm",
     "is_loop",
     "last_boxed",
     "load_floor",

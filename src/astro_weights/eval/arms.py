@@ -57,11 +57,13 @@ def compare_arms(
     n_boot: int = 10000,
     seed: int = 0,
     strata: Mapping[str, str] | None = None,
+    ni_margin: float | None = None,
 ) -> ArmsResult:
     """Run `compare(base, arm)` for each named arm; raise if an arm's items or seeds differ from base.
 
     `kinds` maps arm name to "edit", "control", "prompt" or "scripted"; arms it omits are "edit".
-    `n_boot`, `seed` and `strata` go to `compare` unchanged.
+    `n_boot`, `seed`, `strata` and `ni_margin` go to `compare` unchanged. The arms vs base form
+    one family: pass their `tokens_p` (or `score_ni_p`) to `holm` together.
     """
     if not arms:
         raise ValueError("no arms to compare")
@@ -74,7 +76,9 @@ def compare_arms(
         _same_items(base, name, records)
     return ArmsResult(
         {
-            n: compare(base, r, n_boot=n_boot, seed=seed, strata=strata)
+            n: compare(
+                base, r, n_boot=n_boot, seed=seed, strata=strata, ni_margin=ni_margin
+            )
             for n, r in arms.items()
         },
         {n: kinds.get(n, "edit") for n in arms},

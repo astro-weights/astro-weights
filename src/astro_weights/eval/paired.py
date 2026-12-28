@@ -81,6 +81,12 @@ class PairedResult:
     strata: tuple["StratumResult", ...] = ()
     ci95_normal: tuple[float, float] | None = None
     ci95_method: str = "normal"
+    tokens_p: float = math.nan
+    score_ni_p: float | None = None
+    ni_margin: float | None = None
+    n_seeds: int = 1
+    score_seed_sd: float | None = None
+    tokens_seed_sd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -410,12 +416,49 @@ def _uncapped(
     return sb.size, float((se_ - sb).mean()), float((te - tb).mean())
 
 
+def _boot_p(boot: npt.NDArray[np.float64], null_side: npt.NDArray[np.bool_]) -> float:
+    """One-sided bootstrap p: (1 + resamples on the null side) / (resamples + 1)."""
+    return float((1 + int(null_side.sum())) / (boot.size + 1))
+
+
+def _seed_sd(
+    pairs: list[tuple[Record, Record]],
+) -> tuple[int, float | None, float | None]:
+    """Number of seeds and between-seed SD (ddof 1) of the per-seed mean score / token diff."""
+    by: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    for b, e in pairs:
+        by[b.seed].append(
+            (e.score - b.score, float(e.n_output_tokens - b.n_output_tokens))
+        )
+    if len(by) < 2:
+        return len(by), None, None
+    m = np.array([np.mean(v, axis=0) for _, v in sorted(by.items())])
+    return len(by), float(m[:, 0].std(ddof=1)), float(m[:, 1].std(ddof=1))
+
+
+def holm(p: Mapping[str, float]) -> dict[str, float]:
+    """Holm step-down adjusted p-values for one family of comparisons, same keys.
+
+    Sorted ascending, the i-th smallest (from 0) gets max over j <= i of min(1, (m - j) p_j).
+    A comparison is a claim at level alpha when its adjusted p < alpha (family-wise error
+    rate alpha). NaN p raises ValueError.
+    """
+    if any(math.isnan(v) for v in p.values()):
+        raise ValueError("holm: a p-value is NaN")
+    m, run, out = len(p), 0.0, {}
+    for i, (k, v) in enumerate(sorted(p.items(), key=lambda kv: kv[1])):
+        run = max(run, min(1.0, (m - i) * v))
+        out[k] = run
+    return {k: out[k] for k in p}
+
+
 def compare(
     base: Sequence[Record],
     edit: Sequence[Record],
     n_boot: int = 10000,
     seed: int = 0,
     strata: Mapping[str, str] | None = None,
+    ni_margin: float | None = None,
 ) -> PairedResult:
     """Paired comparison of two arms; scores and tokens are averaged over seeds per item first.
 
@@ -432,7 +475,15 @@ def compare(
     arms and seeds), SEs, the score CI and the MDEs use the cluster-robust SE (see
     `_clustered_se`) and the token bootstrap resamples clusters. With fewer than 2 clusters
     these are NaN. Without `cluster_id` items are treated as independent.
+
+    One-sided bootstrap p-values, from the same resamples as the CIs (feed a family of them to
+    `holm`): `tokens_p` tests H0 "edit is not shorter" (tokens diff >= 0); `score_ni_p`, only
+    when `ni_margin` (> 0, score units) is given, tests H0 "edit is worse by the margin or more"
+    (score diff <= -ni_margin). When records hold 2 or more seeds, `score_seed_sd` and
+    `tokens_seed_sd` are the between-seed SD of the per-seed mean diff (`n_seeds` seeds).
     """
+    if ni_margin is not None and not ni_margin > 0:
+        raise ValueError("ni_margin must be > 0")
     if n_boot < 1:
         raise ValueError("n_boot must be >= 1")
     pairs = pair(base, edit)
@@ -466,7 +517,17 @@ def compare(
         wb, we, nc = _newcombe(sb, se_)
     ci_normal = (diff - _Z * se, diff + _Z * se)
     use_newcombe = nc is not None and k == 1 and n < _SMALL_N
-    score_boot = _boot_ci(d, g, n_g, n_boot, np.random.default_rng((seed, 1)))
+    one_cluster = g is not None and n_g < 2
+    sboot = _boot_means(d, g, n_g, n_boot, np.random.default_rng((seed, 1)))
+    s_lo, s_hi = np.percentile(sboot, [2.5, 97.5])
+    score_boot = (math.nan, math.nan) if one_cluster else (float(s_lo), float(s_hi))
+    ni_p = (
+        None
+        if ni_margin is None
+        else math.nan
+        if one_cluster
+        else _boot_p(sboot, sboot <= -ni_margin)
+    )
     strata_rows = (
         ()
         if strata is None
@@ -484,6 +545,7 @@ def compare(
     tokens_se = _paired_se(dt) if g is None else _clustered_se(dt, g, n_g)
 
     n_uncapped, uncapped_diff, uncapped_tokens_diff = _uncapped(pairs)
+    n_seeds, score_seed_sd, tokens_seed_sd = _seed_sd(pairs)
     return PairedResult(
         n_items=n,
         mean_base=float(sb.mean()),
@@ -527,6 +589,12 @@ def compare(
         strata=strata_rows,
         ci95_normal=ci_normal,
         ci95_method="newcombe" if use_newcombe else "normal",
+        tokens_p=math.nan if one_cluster else _boot_p(boot, boot >= 0),
+        score_ni_p=ni_p,
+        ni_margin=ni_margin,
+        n_seeds=n_seeds,
+        score_seed_sd=score_seed_sd,
+        tokens_seed_sd=tokens_seed_sd,
     )
 
 
@@ -670,6 +738,17 @@ def format_report(r: PairedResult, floor: PairedResult | None = None) -> str:
         ),
         f"cap-hit rate: base={r.cap_hit_base:.3f}  edit={r.cap_hit_edit:.3f}",
     ]
+    p_line = f"one-sided bootstrap p: tokens (H0 edit not shorter)={r.tokens_p:.4g}"
+    if r.score_ni_p is not None:
+        p_line += (
+            f"  score non-inferiority (H0 diff <= -{r.ni_margin:g})={r.score_ni_p:.4g}"
+        )
+    lines.append(p_line + "  (unadjusted; holm() for a family)")
+    if r.score_seed_sd is not None and r.tokens_seed_sd is not None:
+        lines.append(
+            f"between-seed SD of diff ({r.n_seeds} seeds): "
+            f"score={r.score_seed_sd:.4f}  tokens={r.tokens_seed_sd:.1f}"
+        )
     lines += [_stratum_line(s) for s in r.strata]
     if floor is not None:
         v = exceeds_floor(r, floor)

@@ -1,0 +1,1 @@
+Eval: `holm()` gives Holm-adjusted p-values for a family of comparisons. `compare` adds one-sided bootstrap p-values (`tokens_p`; `score_ni_p` with the new `ni_margin` argument, also on `compare_arms`) and, when records hold 2 or more seeds, the between-seed SD of the per-seed mean diff (`score_seed_sd`, `tokens_seed_sd`, `n_seeds`). `format_report` prints them.
