@@ -442,3 +442,111 @@ def test_small_stratum_bootstrap_coverage_simulation() -> None:
         assert s.ci95_method == "bootstrap"
         hit += s.ci95[0] <= 0 <= s.ci95[1]
     assert 0.85 <= hit / reps <= 0.99
+
+
+# ---- Holm family adjustment, one-sided bootstrap p, between-seed SD ----
+
+
+def test_holm_hand_values() -> None:
+    from astro_weights.eval import holm
+
+    # sorted .01 .03 .04, m=3: .03, max(.03, .06)=.06, max(.06, .04)=.06; keys keep order
+    out = holm({"a": 0.01, "b": 0.04, "c": 0.03})
+    assert list(out) == ["a", "b", "c"]
+    assert out == pytest.approx({"a": 0.03, "b": 0.06, "c": 0.06})
+    assert holm({"x": 0.6, "y": 0.7}) == {"x": 1.0, "y": 1.0}
+    assert holm({"only": 0.02}) == {"only": 0.02}
+    assert holm({}) == {}
+    with pytest.raises(ValueError, match="NaN"):
+        holm({"a": math.nan})
+
+
+def _tokens(recs: list[Record], n: int) -> list[Record]:
+    return [dataclasses.replace(r, n_output_tokens=n) for r in recs]
+
+
+def test_tokens_p_one_sided() -> None:
+    b, e = _recs([[1.0]] * 30, [[1.0]] * 30)
+    shorter = compare(b, _tokens(e, 80), n_boot=999)
+    assert shorter.tokens_p == pytest.approx(1 / 1000)  # no resample has diff >= 0
+    longer = compare(b, e, n_boot=999)  # edit 120 vs base 100
+    assert longer.tokens_p == 1.0
+    assert longer.score_ni_p is None
+    assert longer.ni_margin is None
+
+
+def test_score_ni_p() -> None:
+    b, e = _recs([[1.0]] * 30, [[1.0]] * 30)
+    same = compare(b, e, n_boot=999, ni_margin=0.02)
+    assert same.score_ni_p == pytest.approx(1 / 1000)
+    assert same.ni_margin == 0.02
+    worse = compare(b, _recs([[1.0]] * 30, [[0.0]] * 30)[1], n_boot=999, ni_margin=0.02)
+    assert worse.score_ni_p == 1.0
+    for bad in (0.0, -0.1):
+        with pytest.raises(ValueError, match="ni_margin"):
+            compare(b, e, ni_margin=bad)
+    assert "score non-inferiority (H0 diff <= -0.02)" in format_report(same)
+
+
+def test_seed_sd() -> None:
+    # 4 items x 3 seeds; per-seed mean score diff 0, 0.5, 1 -> SD 0.5
+    base = [[0.0, 0.0, 0.0]] * 4
+    edit = [[0.0, 1.0, 1.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
+    b, e = _recs(base, edit)
+    e = [dataclasses.replace(r, n_output_tokens=100 + 10 * (r.seed + 1)) for r in e]
+    r = compare(b, e, n_boot=200)
+    assert r.n_seeds == 3
+    assert r.score_seed_sd == pytest.approx(0.5)
+    assert r.tokens_seed_sd == pytest.approx(10.0)  # diffs 10, 20, 30
+    assert (
+        "between-seed SD of diff (3 seeds): score=0.5000  tokens=10.0"
+        in format_report(r)
+    )
+    one = compare(*_recs([[0.0]] * 4, [[1.0]] * 4), n_boot=200)
+    assert (one.n_seeds, one.score_seed_sd, one.tokens_seed_sd) == (1, None, None)
+    assert "between-seed SD" not in format_report(one)
+
+
+def test_compare_arms_family_holm() -> None:
+    from astro_weights.eval import compare_arms, holm
+
+    b, e = _recs([[1.0]] * 30, [[1.0]] * 30)
+    res = compare_arms(
+        b, {"short": _tokens(e, 80), "long": e}, n_boot=999, ni_margin=0.02
+    )
+    raw = {n: r.tokens_p for n, r in res.results.items()}
+    adj = holm(raw)
+    assert adj["short"] == pytest.approx(2 / 1000)
+    assert adj["long"] == 1.0
+    assert all(r.ni_margin == 0.02 for r in res.results.values())
+
+
+def test_tokens_pct_ci_joint_ratio() -> None:
+    rng = np.random.default_rng(0)
+    b, e = _recs([[1.0]] * 40, [[1.0]] * 40)
+    tb = rng.integers(50, 500, 40)
+    b = [
+        dataclasses.replace(r, n_output_tokens=int(t))
+        for r, t in zip(b, tb, strict=True)
+    ]
+    e = [
+        dataclasses.replace(r, n_output_tokens=int(t * 0.8))
+        for r, t in zip(e, tb, strict=True)
+    ]
+    r = compare(b, e, n_boot=2000)
+    assert r.tokens_pct_ci95 is not None
+    lo, hi = r.tokens_pct_ci95
+    assert lo <= r.tokens_diff_pct <= hi
+    # hand recompute: same item resamples for numerator and denominator
+    order = sorted(range(40), key=lambda i: b[i].item_id)  # compare sorts items by id
+    d = np.array([e[i].n_output_tokens - b[i].n_output_tokens for i in order], float)
+    base = np.array([b[i].n_output_tokens for i in order], float)
+    g = np.random.default_rng((0, 3))  # drawn 500 rows at a time, as compare does
+    idx = np.concatenate([g.integers(0, 40, size=(500, 40)) for _ in range(4)])
+    want = np.percentile(100 * d[idx].sum(1) / base[idx].sum(1), [2.5, 97.5])
+    assert (lo, hi) == pytest.approx(tuple(want))
+    assert hi - lo < 1.0  # ~constant 20% cut: ratio barely moves
+    assert "tokens % diff bootstrap 95% CI (joint ratio)" in format_report(r)
+    one = compare(*_recs([[1.0]] * 4, [[1.0]] * 4, cluster=["c"] * 4), n_boot=50)
+    assert one.tokens_pct_ci95 is not None
+    assert all(math.isnan(x) for x in one.tokens_pct_ci95)

@@ -538,6 +538,14 @@ def test_unclustered_results_bit_identical_to_before(binary: bool) -> None:
             "strata",
             "ci95_normal",
             "ci95_method",
+            # added with Holm / seed SD; checked in tests/test_paired_stats.py
+            "tokens_p",
+            "tokens_pct_ci95",
+            "score_ni_p",
+            "ni_margin",
+            "n_seeds",
+            "score_seed_sd",
+            "tokens_seed_sd",
         )
     }
     # binary, K=1, n=37 < 100: ci95 is Newcombe now; the old value lives in ci95_normal
