@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows [Kee
 
 <!-- towncrier release notes start -->
 
+## [0.5.0] - 2026-12-29
+
+### Added
+
+- Adds `strength_rel` to `column_shift` recipe steps: edit strength as a fraction of the layer's median residual norm, scaled by a measured gain, with `astro_weights.runners.residual.residual_norms` and `residual_gain` to measure both.
+- Eval: `holm()` gives Holm-adjusted p-values for a family of comparisons. `compare` adds one-sided bootstrap p-values (`tokens_p`; `score_ni_p` with new `ni_margin` argument, also on `compare_arms`), `tokens_pct_ci95` (bootstrap CI of token % change, ratio recomputed on same resampled items), and, when records hold 2 or more seeds, between-seed SD of per-seed mean diff (`score_seed_sd`, `tokens_seed_sd`, `n_seeds`). `format_report` prints them.
+- Exports q_proj/k_proj deltas for OLMo 2 (`olmo2`, rows as they are) and SmolLM3 (`smollm3`, rows permuted like `llama`) to GGUF LoRA adapters and spliced GGUFs. The how-to lists which architectures export q/k, with the llama.cpp converter class for each.
+- GGUF export maps the Qwen3.5 MoE shared-expert modules (`mlp.shared_expert.{gate,up,down}_proj`) to `ffn_{gate,up,down}_shexp` (#162). The linear-attention modules (`linear_attn.in_proj_*`, `out_proj`) and the routed experts refuse GGUF export with the reason, because llama.cpp's converter reorders or merges them; `linear_attn.out_proj` now qualifies for `scripted_arm` (#164).
+- MCP `forward_pass` (`teacher_forced` and `generate`) takes an optional `images` list: one pinned image (`{"path", "sha256"}`, path inside the run directory) per text or prompt, for image-text models such as Granite Vision.
+- Phi-3 and Phi-4 fused `self_attn.qkv_proj` and `mlp.gate_up_proj` now export to GGUF as `attn_qkv` and `ffn_up` (rows unchanged, as llama.cpp's converter keeps them). They already applied and exported to PEFT.
+- Run headers record `dataset_sha256` (the items file) and `split` for `http` arms. Two arms must agree on them when both headers have them, and a resume refuses another dataset or split; they stay out of `config_hash`.
+- The `confirm` tool accepts items with an `image` and `suite:<name>` graders (such as `suite:chartnet_csv`). Image items run one at a time on an image-text model, and fractional scores are compared exactly against the margin.
+- Warn on `k_proj`/`v_proj` edits in KV-shared layers (Gemma 4 `num_kv_shared_layers`): they have no effect, and `resolve_modules`/`apply` now say so (#163).
+- `astro-weights run --check CONFIG.toml` runs every start check and writes nothing.
+- `astro-weights run`: `[run] task` adds goal text and `[run] dev_items` lists items the agent may try edits on in its first message; their images are copied into the run directory so `forward_pass` can take them. `[confirm] max_cap_hit` is accepted, as the server already supported.
+- `chartnet_summary` is graded by `csv_recall` (`eval.csv_recall`, stdlib): the share of the gold CSV's labels and numbers the summary mentions, a proxy rather than a summary-quality score. Charts whose gold CSV has no cell are left out of its sample.
+
+### Changed
+
+- A resume refused because the records were made under another config now names each differing setting with its old and new value, and hints when the server was not reachable (`backend` `unknown`).
+
+### Fixed
+
+- The docs header shows the latest release, star count and forks again; they are read when the site is built, so the page sends no request to GitHub and needs no consent. ([#244](https://github.com/astro-weights/astro-weights/pull/244))
+- Agent editors: a reply cut at the output token cap no longer runs its broken tool calls; the model is told to send a smaller call, the record gets an `output_cap` event, and three cut replies in a row end the run (outcome `output_cap`). Calls refused before the tool runs are recorded as `tool_error` with the reason and size. Usage events carry `stop_reason` and the token split.
+- `csv_recall` no longer raises OverflowError on a summary holding an absurdly long number (such numbers now match nothing), and `run_suites` scores an item 0.0 with a warning on stderr when its grader raises, instead of losing the whole arm.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
@@ -296,6 +323,7 @@ First release. Pre-alpha: the API will change.
 - `apply`/`remove` on transformers models (`hf` extra).
 - `astro-weights inspect` CLI.
 
+[0.5.0]: https://github.com/astro-weights/astro-weights/releases/tag/v0.5.0
 [0.4.0]: https://github.com/astro-weights/astro-weights/releases/tag/v0.4.0
 [0.3.0]: https://github.com/astro-weights/astro-weights/releases/tag/v0.3.0
 [0.2.2]: https://github.com/astro-weights/astro-weights/releases/tag/v0.2.2

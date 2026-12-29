@@ -41,7 +41,7 @@ base: 8/8 items, out/base.jsonl
 
 ## Same items in both arms
 
-New after 0.4.0 (unreleased). Header of `http` arm records `dataset_sha256` (SHA-256 of `items` file) and, when set, `split`. `astro-weights eval` and `gate` refuse two arms whose values differ. Each key is compared only when both headers have it, so arms made with 0.4.0 or older still pair. Neither key is in `config_hash`. `suites` and `bfcl` arms do not record them.
+New in 0.5.0. Header of `http` arm records `dataset_sha256` (SHA-256 of `items` file) and, when set, `split`. `astro-weights eval` and `gate` refuse two arms whose values differ. Each key is compared only when both headers have it, so arms made with 0.4.0 or older still pair. Neither key is in `config_hash`. `suites` and `bfcl` arms do not record them.
 
 Hash covers file bytes: use one `items` file for both arms, not two exports of same data.
 
@@ -66,7 +66,7 @@ astro-weights gen ARM.toml --resume
 
 - Records already written stay byte for byte. Last line cut short by kill is dropped and asked again. Only items without record are asked.
 - Header of existing file must match ARM.toml. Changed setting (`max_new_tokens`, `seed`, `extra_body`, `serving_flags`, `system`, `model_id`, `concurrency`, `k`, suite `limit`...) is refused with differences, exit 2, and nothing is written. Change config → new `out`.
-- Other `items` file or `split` is refused same way (unreleased; `dataset or split differs`). This includes `items` file edited or extended since first run. Header written by 0.4.0 or older has no such keys, so data is not checked there.
+- Other `items` file or `split` is refused same way (`dataset or split differs`). This includes `items` file edited or extended since first run. Header written by 0.4.0 or older has no such keys, so data is not checked there.
 - `--resume` with no records yet starts fresh. `--resume` on finished arm asks nothing.
 
 `gen` keeps no state beyond records and header files, so batch job can run same command with `--resume` every time.

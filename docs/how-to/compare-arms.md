@@ -55,8 +55,8 @@ WARNING: only 8 items (<100); intervals are unreliable
 - `corr` is the correlation of the two arms' per-item scores. It is NaN when an arm's scores are all equal.
 - The exact McNemar p-value is computed only when every per-item score is 0 or 1; otherwise `mcnemar_p` is `None`. McNemar is for `K=1` only: with more seeds per item, binary scores get `sign_test_p`, the exact binomial test on the items whose mean score differs.
 - The token difference gets a bootstrap 95% CI, with `n_boot=10000` resamples and `seed=0` by default.
-- `tokens_pct_ci95` is bootstrap 95% CI of token change in percent (`tokens_diff_pct`). Each resample recomputes whole ratio, `100 * mean(edit - base) / mean(base)`, on same resampled items (whole clusters when `cluster_id` is set), so it covers noise in base mean too. NaN with fewer than 2 clusters. Unreleased.
-- `tokens_p` and `score_ni_p` are one-sided bootstrap p-values, not adjusted for number of comparisons; see [Test several arms](#test-several-arms-holm-adjustment). Unreleased.
+- `tokens_pct_ci95` is bootstrap 95% CI of token change in percent (`tokens_diff_pct`). Each resample recomputes whole ratio, `100 * mean(edit - base) / mean(base)`, on same resampled items (whole clusters when `cluster_id` is set), so it covers noise in base mean too. NaN with fewer than 2 clusters. New in 0.5.0.
+- `tokens_p` and `score_ni_p` are one-sided bootstrap p-values, not adjusted for number of comparisons; see [Test several arms](#test-several-arms-holm-adjustment). New in 0.5.0.
 - `small_n` is `True` under 100 items, and `format_report` then adds a warning line.
 - Minimum detectable effect: `score_mde = (1.96 + 0.84) * se` and `tokens_mde = (1.96 + 0.84) * tokens_se` (a 5% two-sided test at 80% power). When the 95% CI contains 0, the report line ends with `not significant; smallest detectable difference at this n is ...`.
 
@@ -157,7 +157,7 @@ To avoid the warning, pick `max_new_tokens` from a short pilot of the base arm: 
 
 ## More than two arms
 
-`compare_arms(base, arms)` runs `compare(base, arm)` for each named arm: an edit, random controls, a prompt arm, a scripted arm. Every arm must hold the same items and seeds as base, else `ValueError`. `kinds` maps arm name to `edit`, `control`, `prompt` or `scripted`; arms it omits are `edit`. `n_boot`, `seed`, `strata` and `ni_margin` (unreleased) go to `compare` unchanged. This continues the example above:
+`compare_arms(base, arms)` runs `compare(base, arm)` for each named arm: an edit, random controls, a prompt arm, a scripted arm. Every arm must hold the same items and seeds as base, else `ValueError`. `kinds` maps arm name to `edit`, `control`, `prompt` or `scripted`; arms it omits are `edit`. `n_boot`, `seed`, `strata` and `ni_margin` go to `compare` unchanged. This continues the example above:
 
 ```python
 from astro_weights.eval import compare_arms, format_arms
@@ -189,7 +189,7 @@ controls: n=1  diff min=+0.0000  median=+0.0000  max=+0.0000  MDE min=0.0000  me
 
 ## Test several arms: Holm adjustment
 
-New after 0.4.0 (unreleased): this section, `ni_margin`, `tokens_pct_ci95`, p-values and between-seed SD.
+New in 0.5.0: this section, `ni_margin`, `tokens_pct_ci95`, p-values and between-seed SD.
 
 `compare` gives one-sided bootstrap p-values, from same resamples as CIs:
 
