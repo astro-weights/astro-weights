@@ -40,6 +40,8 @@ Wilson 95% CI: base [0.3057, 0.8632]  edit [0.4093, 0.9285]; Newcombe 95% CI of 
 McNemar exact p=1  (base-only right=0, edit-only right=1)  MDE=0.3500
 tokens: base=300.0  edit=250.0  diff=-50.0 (-16.7%)  bootstrap 95% CI [-50.0, -50.0]  MDE=0.0
 cap-hit rate: base=0.000  edit=0.000
+tokens % diff bootstrap 95% CI (joint ratio) [-16.7, -16.7]%
+one-sided bootstrap p: tokens (H0 edit not shorter)=9.999e-05  (unadjusted; holm() for a family)
 WARNING: only 8 items (<100); intervals are unreliable
 ```
 
@@ -53,6 +55,8 @@ WARNING: only 8 items (<100); intervals are unreliable
 - `corr` is the correlation of the two arms' per-item scores. It is NaN when an arm's scores are all equal.
 - The exact McNemar p-value is computed only when every per-item score is 0 or 1; otherwise `mcnemar_p` is `None`. McNemar is for `K=1` only: with more seeds per item, binary scores get `sign_test_p`, the exact binomial test on the items whose mean score differs.
 - The token difference gets a bootstrap 95% CI, with `n_boot=10000` resamples and `seed=0` by default.
+- `tokens_pct_ci95` is bootstrap 95% CI of token change in percent (`tokens_diff_pct`). Each resample recomputes whole ratio, `100 * mean(edit - base) / mean(base)`, on same resampled items (whole clusters when `cluster_id` is set), so it covers noise in base mean too. NaN with fewer than 2 clusters. Unreleased.
+- `tokens_p` and `score_ni_p` are one-sided bootstrap p-values, not adjusted for number of comparisons; see [Test several arms](#test-several-arms-holm-adjustment). Unreleased.
 - `small_n` is `True` under 100 items, and `format_report` then adds a warning line.
 - Minimum detectable effect: `score_mde = (1.96 + 0.84) * se` and `tokens_mde = (1.96 + 0.84) * tokens_se` (a 5% two-sided test at 80% power). When the 95% CI contains 0, the report line ends with `not significant; smallest detectable difference at this n is ...`.
 
@@ -109,6 +113,8 @@ score diff bootstrap 95% CI [+0.0000, +0.3750]  MDE=0.3500
 McNemar exact p=1  (base-only right=0, edit-only right=1); ignores clustering  MDE=0.3500
 tokens: base=300.0  edit=250.0  diff=-50.0 (-16.7%)  bootstrap 95% CI [-50.0, -50.0]  MDE=0.0
 cap-hit rate: base=0.000  edit=0.000
+tokens % diff bootstrap 95% CI (joint ratio) [-16.7, -16.7]%
+one-sided bootstrap p: tokens (H0 edit not shorter)=9.999e-05  (unadjusted; holm() for a family)
 WARNING: only 4 clusters (<100); intervals are unreliable
 ```
 
@@ -151,7 +157,7 @@ To avoid the warning, pick `max_new_tokens` from a short pilot of the base arm: 
 
 ## More than two arms
 
-`compare_arms(base, arms)` runs `compare(base, arm)` for each named arm: an edit, random controls, a prompt arm, a scripted arm. Every arm must hold the same items and seeds as base, else `ValueError`. `kinds` maps arm name to `edit`, `control`, `prompt` or `scripted`; arms it omits are `edit`. `n_boot`, `seed` and `strata` go to `compare` unchanged. This continues the example above:
+`compare_arms(base, arms)` runs `compare(base, arm)` for each named arm: an edit, random controls, a prompt arm, a scripted arm. Every arm must hold the same items and seeds as base, else `ValueError`. `kinds` maps arm name to `edit`, `control`, `prompt` or `scripted`; arms it omits are `edit`. `n_boot`, `seed`, `strata` and `ni_margin` (unreleased) go to `compare` unchanged. This continues the example above:
 
 ```python
 from astro_weights.eval import compare_arms, format_arms
@@ -180,6 +186,68 @@ controls: n=1  diff min=+0.0000  median=+0.0000  max=+0.0000  MDE min=0.0000  me
 - `format_arms` prints one row per arm, with the MDE on every row. Controls are summarised below the table (count, then min, median and max of their diffs and MDEs). Without `full_controls=True` controls get no row of their own.
 - `arms.results[name]` is the `PairedResult` of that arm. `arms_dict(arms)` is the JSON-ready form of the same rows.
 - `astro-weights gate` prints this table for the confirm and test splits; see [Run the 0.3 gate end to end](run-gate.md).
+
+## Test several arms: Holm adjustment
+
+New after 0.4.0 (unreleased): this section, `ni_margin`, `tokens_pct_ci95`, p-values and between-seed SD.
+
+`compare` gives one-sided bootstrap p-values, from same resamples as CIs:
+
+| Field | Null hypothesis (H0) | When set |
+|---|---|---|
+| `tokens_p` | edit is not shorter: token diff >= 0 | always |
+| `score_ni_p` | edit is worse by margin or more: score diff <= `-ni_margin` | only with `ni_margin` (> 0, score units); else `None` |
+
+Each p is `(1 + resamples where H0 holds) / (n_boot + 1)`, so it is never below `1 / (n_boot + 1)`. Both are unadjusted: each covers one comparison only. When several arms are tested against one base, pass their p-values to `holm` together. It returns Holm step-down adjusted p-values under same keys. Arm is a claim at level alpha when its adjusted p < alpha; chance of any false claim in family is then at most alpha. This continues the example above:
+
+```python
+from astro_weights.eval import holm
+
+# second edit: one item lost, token savings uneven
+saved = [60, 40, 20, 0, -10, -20, 30, 10]
+edit_b = [
+    record(k, "edit-b", 1.0 if i < 4 else 0.0, 300 - saved[i])
+    for i, k in enumerate(prompts)
+]
+family = compare_arms(base, {"edit": edit, "edit-b": edit_b}, ni_margin=0.05)
+
+raw = {name: r.tokens_p for name, r in family.results.items()}
+adjusted = holm(raw)
+for name, r in family.results.items():
+    print(name, f"p={raw[name]:.4f} holm={adjusted[name]:.4f} ni_p={r.score_ni_p:.4f}")
+print(format_report(family.results["edit-b"]).splitlines()[-2])
+```
+
+Output:
+
+```text
+edit p=0.0001 holm=0.0002 ni_p=0.0001
+edit-b p=0.0389 holm=0.0389 ni_p=0.6558
+one-sided bootstrap p: tokens (H0 edit not shorter)=0.0389  score non-inferiority (H0 diff <= -0.05)=0.6558  (unadjusted; holm() for a family)
+```
+
+- Choose family and `ni_margin` before looking at results. Family is every comparison you could claim from, not only those that look good.
+- `holm` takes any mapping of name to p-value. NaN raises `ValueError`; `tokens_p` and `score_ni_p` are NaN with fewer than 2 clusters.
+- `ni_margin` is Python only (`compare`, `compare_arms`); `astro-weights eval` has no flag for it. `eval --json` has all new fields.
+
+## Between-seed SD
+
+With 2 or more seeds per item, `compare` also takes mean diff of each seed and gives SD of those means (`ddof=1`): `score_seed_sd` and `tokens_seed_sd`, over `n_seeds` seeds. It shows how far result moves when only seed changes; CIs above average seeds per item first. With one seed both are `None` and report has no such line. This continues the example above:
+
+```python
+base_2 = base + [replace(r, seed=1) for r in base]
+edit_2 = edit + [replace(r, seed=1, n_output_tokens=260) for r in edit]
+seeds = compare(base_2, edit_2)
+print(seeds.n_seeds, seeds.score_seed_sd)
+print(format_report(seeds).splitlines()[-2])
+```
+
+Output:
+
+```text
+2 0.0
+between-seed SD of diff (2 seeds): score=0.0000  tokens=7.1
+```
 
 ## Store records
 
