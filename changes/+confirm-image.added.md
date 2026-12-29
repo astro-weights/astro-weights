@@ -1,1 +1,0 @@
-The `confirm` tool accepts items with an `image` and `suite:<name>` graders (such as `suite:chartnet_csv`). Image items run one at a time on an image-text model, and fractional scores are compared exactly against the margin.

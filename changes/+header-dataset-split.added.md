@@ -1,1 +1,0 @@
-Run headers record `dataset_sha256` (the items file) and `split` for `http` arms. Two arms must agree on them when both headers have them, and a resume refuses another dataset or split; they stay out of `config_hash`.
