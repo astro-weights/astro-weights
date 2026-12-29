@@ -20,6 +20,7 @@ from astro_weights import __version__
 from astro_weights.edits import Edit, build_edit, compose, load_recipe
 from astro_weights.edits.norms import delta_norm
 from astro_weights.eval import (
+    DATA_KEYS,
     ArmsResult,
     ControlVerdict,
     FloorResult,
@@ -696,7 +697,7 @@ def _test_stage(cfg: GateConfig, confirm_base: Path, unseal: bool) -> _TestStage
         name: cfg.arms[key] for key, (name, _) in REPORT_ARMS.items() if key in cfg.arms
     }
     _same_settings_test(cfg, shown)
-    _same_settings(confirm_base, t.base, cfg.arm_keys, ignore=("k", "split"))
+    _same_settings(confirm_base, t.base, cfg.arm_keys, ignore=("k", *DATA_KEYS))
     key = config_hash(_header(t.base))
     floor = load_floor(t.floor, key)
     if floor is None:

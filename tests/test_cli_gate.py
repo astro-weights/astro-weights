@@ -289,6 +289,21 @@ def test_confirm_and_test_may_differ_in_k_only(
     assert gate(cfg, capsys=capsys)[0] == 0
 
 
+def test_confirm_and_test_may_come_from_two_items_files(
+    build: Build, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = build()
+    for split in ("confirm", "test"):
+        for path in (cfg.parent / split).rglob("*.header.json"):
+            data = {"dataset_sha256": f"sha-{split}", "split": split}
+            path.write_text(json.dumps(json.loads(path.read_text()) | data))
+    assert gate(cfg, capsys=capsys)[0] == 0
+    _edit_header(cfg, "edit", dataset_sha256="other")
+    code, _, err = gate(cfg, capsys=capsys)
+    assert code == 2
+    assert "dataset_sha256" in err
+
+
 def test_incomplete_test_records_are_refused(
     build: Build, capsys: pytest.CaptureFixture[str]
 ) -> None:
